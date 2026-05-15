@@ -12,14 +12,14 @@
 
 | Документ | Описание |
 |----------|----------|
-| [INSTALL.md](./INSTALL.md) | Установка и первый запуск |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | Архитектура и структура проекта |
-| [API.md](./API.md) | API-маршруты и взаимодействие с бэкендом |
-| [CONFIGURATION.md](./CONFIGURATION.md) | Конфигурация и переменные окружения |
-| [DEPLOY.md](./DEPLOY.md) | Развертывание в продакшн |
-| [TESTING.md](./TESTING.md) | Тестирование и отладка |
-| [PERMISSIONS.md](./PERMISSIONS.md) | Система прав и ролей |
-| [CHANGELOG.md](./CHANGELOG.md) | История изменений |
+| [INSTALL.md](./docs/INSTALL.md) | Установка и первый запуск |
+| [ARCHITECTURE.md](./docs/ARCHITECTURE.md) | Архитектура и структура проекта |
+| [API.md](./docs/API.md) | API-маршруты и взаимодействие с бэкендом |
+| [CONFIGURATION.md](./docs/CONFIGURATION.md) | Конфигурация и переменные окружения |
+| [DEPLOY.md](./docs/DEPLOY.md) | Развертывание в продакшн |
+| [TESTING.md](./docs/TESTING.md) | Тестирование и отладка |
+| [PERMISSIONS.md](./docs/PERMISSIONS.md) | Система прав и ролей |
+| [CHANGELOG.md](./docs/CHANGELOG.md) | История изменений |
 
 ## Быстрый старт
 
