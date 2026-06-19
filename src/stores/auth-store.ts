@@ -68,6 +68,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       username: 'admin',
       role: 'admin',
       permissions: [
+        'dashboard.full',
         'user.list', 'user.create', 'user.edit', 'user.delete',
         'group.list', 'group.create', 'group.edit', 'group.delete',
         'computer.list', 'computer.create', 'computer.edit', 'computer.delete',
@@ -78,7 +79,21 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         'domain.info', 'domain.edit',
         'shell.execute',
         'batch.execute',
+        // SDB permissions (DataForge / Данные SDB)
+        'sdb.info', 'sdb.full', 'sdb.select', 'sdb.script', 'sdb.query',
+        'sdb.show', 'sdb.databases', 'sdb.synthesis', 'sdb.export',
+        // CFG permissions (Управление → ENV)
+        'cfg.list', 'cfg.show', 'cfg.schema', 'cfg.raw', 'cfg.update',
+        'cfg.bulk', 'cfg.delete', 'cfg.disable', 'cfg.enable', 'cfg.reload', 'cfg.persist',
+        // BAN permissions (Управление → Блокировка)
+        'ban.create', 'ban.unban', 'ban.list', 'ban.show', 'ban.delete',
         'mgmt.audit.view', 'mgmt.users.list', 'mgmt.users.create', 'mgmt.users.edit', 'mgmt.users.delete',
+        // Chat permissions (Чат — all authenticated users can chat)
+        'chat.rooms.list', 'chat.rooms.create', 'chat.rooms.read', 'chat.rooms.update', 'chat.rooms.delete',
+        'chat.members.list', 'chat.members.add', 'chat.members.remove',
+        'chat.messages.list', 'chat.messages.send', 'chat.messages.edit', 'chat.messages.delete',
+        'chat.files.upload', 'chat.files.download', 'chat.voice.upload',
+        'chat.search',
       ],
     };
     localStorage.setItem('samba-auth-method', 'local');
@@ -115,7 +130,16 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     const { user } = get();
     if (!user) return false;
     if (user.role === 'admin') return true;
-    return user.permissions?.includes(permission) ?? false;
+    if (!user.permissions) return false;
+    // Exact match
+    if (user.permissions.includes(permission)) return true;
+    // Wildcard match: if user has 'sdb.*' and we check 'sdb.info' → true
+    const parts = permission.split('.');
+    if (parts.length >= 2) {
+      const wildcard = `${parts[0]}.*`;
+      if (user.permissions.includes(wildcard)) return true;
+    }
+    return false;
   },
 
   isAdmin: () => {

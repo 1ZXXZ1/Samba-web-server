@@ -9,6 +9,13 @@ export interface AIAddAPINodePayload {
   operationId: string;
   label: string;
   params: Record<string, unknown>;
+  /** CSV→API field mappings for bulk operations (1 node + mappings instead of N nodes) */
+  field_mappings?: Array<{
+    csvColumn: string;
+    apiField: string;
+    enabled?: boolean;
+    transform?: 'first_letter_with_dot' | 'uppercase' | 'lowercase' | 'trim';
+  }>;
 }
 
 /** Пайлоуд действия соединения двух нод */
@@ -27,8 +34,26 @@ export interface AISetParamPayload {
 
 /** Действие, возвращаемое AI-ассистентом */
 export interface AIAction {
-  type: 'add_api_node' | 'connect_nodes' | 'set_param' | 'remove_node' | 'info';
-  payload: AIAddAPINodePayload | AIConnectNodesPayload | AISetParamPayload | Record<string, unknown>;
+  type: 'add_api_node' | 'connect_nodes' | 'set_param' | 'remove_node' | 'info' | 'sdb_query';
+  payload: AIAddAPINodePayload | AIConnectNodesPayload | AISetParamPayload | AISDBQueryPayload | Record<string, unknown>;
+}
+
+/** SDB-запрос (режим SDB): AI предлагает выполнить скрипт/запрос и создать лист в DataForge */
+export interface AISDBQueryPayload {
+  /** Имя листа в DataForge (например: "Admin пользователи") */
+  sheet_name?: string;
+  /** Сущность (singular): user, group, computer, ou, gpo, contact, dnsNode */
+  entity: string;
+  /** SDB-скрипт для выполнения через /api/v1/sdb/script (опционально) */
+  script?: string;
+  /** SQL-like scope для /api/v1/sdb/select (опционально, напр. "USERS") */
+  scope?: string;
+  /** WHERE-фильтр для SDB (опционально, напр. "adminCount = 1") */
+  where?: string;
+  /** Лимит строк */
+  limit?: number;
+  /** Человекочитаемое описание запроса */
+  description?: string;
 }
 
 /** Запрос к AI-ассистенту (режим конструктора) */
@@ -73,6 +98,10 @@ export interface AIAgentRequest {
   context: Record<string, unknown>;
   model_override?: string;
   max_steps?: number;
+  /** Custom system prompt (v1.9-3-6) — max 8000 chars */
+  system?: string;
+  /** Contextual data for AI (v1.9-3-6) — max 32000 chars, sent as [DATA CONTEXT] prefix */
+  data?: string;
 }
 
 /** Ответ AI-агента (режим выполнения) */
@@ -119,8 +148,13 @@ export interface AISchema {
   endpoints: AISchemaEndpoint[];
 }
 
-/** Режим чата AI */
-export type AIChatMode = 'assistant' | 'agent';
+/** Режим чата AI:
+ *  - auto = локальные шаблоны + конструктор пайплайна
+ *  - ai = конструктор (JSON actions, добавляет ноды в пайплайн)
+ *  - agent = агент (прямое выполнение через tool calling)
+ *  - sdb = SDB-режим (генерация запросов к базе SDB с маскированием данных)
+ */
+export type AIChatMode = 'auto' | 'ai' | 'agent' | 'sdb';
 
 /** Сообщение в истории чата AI */
 export interface AIChatMessage {
@@ -133,6 +167,121 @@ export interface AIChatMessage {
   totalSteps?: number;
   model_used?: string;
   tokens_used?: number;
+  cost_rub?: number;
   error?: string | null;
   mode?: AIChatMode;
+  /** Session chat ID this message belongs to */
+  chatId?: string;
+}
+
+// ─── AI Chat Session Types ────────────────────────────────────────────────
+
+/** Chat session returned by /ai/chat/list */
+export interface AIChatSession {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count?: number;
+  is_archived?: boolean;
+}
+
+/** List of chat sessions */
+export interface AIChatSessionList {
+  chats: AIChatSession[];
+  total: number;
+}
+
+/** SSE event from /ai/chat/{chat_id}/stream */
+export interface AIStreamEvent {
+  type: 'start' | 'step_start' | 'step_result' | 'content' | 'done' | 'fallback' | 'error';
+  model?: string;
+  step?: number;
+  tool?: string;
+  args?: Record<string, unknown>;
+  success?: boolean;
+  result_preview?: string;
+  content?: string;
+  tokens?: number;
+  cost_rub?: number;
+  reason?: string;
+  error?: string | { message: string };
+}
+
+// ─── AI Data Schema Types (v1.9-3-6) ──────────────────────────────────────
+
+/** Field in an entity from /ai/data-schema */
+export interface AIDataSchemaField {
+  name: string;
+  type: string;
+  label?: string;
+  required?: boolean;
+  description?: string;
+}
+
+/** Entity from /ai/data-schema */
+export interface AIDataSchemaEntity {
+  count?: number;
+  key_attr?: string;
+  fields: AIDataSchemaField[];
+}
+
+/** Tool parameter from /ai/data-schema */
+export interface AIDataSchemaToolParam {
+  name: string;
+  type: string;
+  required?: boolean;
+  default?: unknown;
+}
+
+/** Tool from /ai/data-schema */
+export interface AIDataSchemaTool {
+  description: string;
+  parameters: AIDataSchemaToolParam[];
+}
+
+/** Response from /ai/data-schema */
+export interface AIDataSchemaResponse {
+  entities: Record<string, AIDataSchemaEntity>;
+  relations?: unknown[];
+  tools: Record<string, AIDataSchemaTool>;
+  formats?: string[];
+}
+
+/** System prompt config from /ai/system */
+export interface AISystemPromptConfig {
+  system_prompt?: string | null;
+  data_sources?: Array<{
+    name: string;
+    type: string;
+    database?: string;
+    default_filter?: string;
+    default_attrs?: string[];
+    description?: string;
+  }> | null;
+  tools_enabled?: Record<string, boolean> | null;
+  pipeline_nodes?: Array<{
+    id: string;
+    type: string;
+    tool_name: string;
+    params: Record<string, unknown>;
+    fields?: unknown[];
+    enabled: boolean;
+  }> | null;
+}
+
+/** Update request for /ai/system */
+export interface AISystemPromptUpdateRequest {
+  system_prompt?: string;
+  data_sources?: unknown[];
+  tools_enabled?: Record<string, boolean>;
+  pipeline_nodes?: unknown[];
+}
+
+/** AI balance info from /ai/balance */
+export interface AIBalance {
+  balance: number;
+  currency?: string;
+  used_today?: number;
+  limit_daily?: number;
 }

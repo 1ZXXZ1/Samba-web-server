@@ -17,7 +17,7 @@ interface ShellStore {
   availableShells: ShellInfo[];
   projects: ShellProjectWorkspaceInfo[];
   isLoadingProjects: boolean;
-  activeTab: 'terminal' | 'projects';
+  activeTab: 'terminal' | 'projects' | 'env';
 
   setScripts: (scripts: ShellScript[]) => void;
   addScript: (script: ShellScript) => void;

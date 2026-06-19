@@ -18,9 +18,10 @@ interface ETLStore {
   setImportedData: (data: Record<string, string>[]) => void;
   removeImportedRow: (index: number) => void;
   clearWorkbench: () => void;
+  clearSteps: () => void;
   saveRecipe: (name: string) => ETLRecipe;
   loadRecipe: (recipe: ETLRecipe) => void;
-  applyAIActions: (actions: AIAction[]) => void;
+  applyAIActions: (actions: AIAction[], replace?: boolean) => void;
   persist: () => void;
   hydrate: () => void;
 }
@@ -190,6 +191,11 @@ export const useETLStore = create<ETLStore>((set, get) => {
       setTimeout(() => get().persist(), 0);
     },
 
+    clearSteps: () => {
+      set({ steps: [], selectedStepId: null });
+      setTimeout(() => get().persist(), 0);
+    },
+
     saveRecipe: (name) => {
       const { steps } = get();
       const recipe: ETLRecipe = {
@@ -208,21 +214,25 @@ export const useETLStore = create<ETLStore>((set, get) => {
       setTimeout(() => get().persist(), 0);
     },
 
-    applyAIActions: (actions) => {
+    applyAIActions: (actions, replace) => {
       if (!actions || actions.length === 0) return;
 
-      const currentSteps = get().steps;
+      const currentSteps = replace ? [] : get().steps;
       let newSteps = [...currentSteps];
 
       actions.forEach(action => {
         if (action.type === 'add_api_node') {
-          const payload = action.payload as {
+          // Safe payload access: handle AI returning "config" instead of "payload",
+          // or data directly on action object without a wrapper
+          const rawPayload = action.payload || (action as Record<string, unknown>).config || {};
+          const payload = rawPayload as {
             node_id?: string;
             method?: string;
             path?: string;
             operationId?: string;
             label?: string;
             params?: Record<string, unknown>;
+            field_mappings?: Array<{ csvColumn: string; apiField: string; enabled?: boolean; transform?: string }>;
           };
 
           // Маппим HTTP-путь + метод → operation method (user.list, group.create и т.д.)
@@ -230,19 +240,27 @@ export const useETLStore = create<ETLStore>((set, get) => {
           const path = payload.path || '';
           const operationMethod = pathToOperationMethod(method, path);
 
+          // Convert field_mappings from action payload to FieldMapping[] format
+          const mappings: FieldMapping[] = (payload.field_mappings || []).map(fm => ({
+            csvColumn: fm.csvColumn,
+            apiField: fm.apiField,
+            enabled: fm.enabled !== false,
+            ...(fm.transform ? { transform: fm.transform } : {}),
+          }));
+
           const step: ETLStep = {
             id: payload.node_id || `ai_step_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             method: operationMethod,
             category: pathToCategory(path),
             label: payload.label || `${method} ${path}`,
             params: payload.params || {},
-            fieldMappings: [],
+            fieldMappings: mappings,
           };
           newSteps.push(step);
         }
 
         else if (action.type === 'connect_nodes') {
-          const payload = action.payload as {
+          const payload = (action.payload || {}) as {
             from_node_id: string;
             to_node_id: string;
           };
@@ -260,7 +278,7 @@ export const useETLStore = create<ETLStore>((set, get) => {
         }
 
         else if (action.type === 'set_param') {
-          const payload = action.payload as {
+          const payload = (action.payload || {}) as {
             node_id: string;
             param_name: string;
             param_value: unknown;
@@ -278,7 +296,7 @@ export const useETLStore = create<ETLStore>((set, get) => {
         }
 
         else if (action.type === 'remove_node') {
-          const payload = action.payload as { node_id: string };
+          const payload = (action.payload || {}) as { node_id: string };
           newSteps = newSteps.filter(s => s.id !== payload.node_id);
         }
       });

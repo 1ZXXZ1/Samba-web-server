@@ -31,6 +31,7 @@ import { Separator } from '@/components/ui/separator';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from '@/components/ui/dialog';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible';
+// Note: Collapsible still used elsewhere — do not remove import.
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
@@ -40,6 +41,8 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { toast } from 'sonner';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 // ─── Status Badge Helpers ──────────────────────────────────────────────────
 
@@ -70,81 +73,61 @@ function statusIcon(status: string) {
 
 function EnvEditor() {
   const { envVars, addEnvVar, removeEnvVar, updateEnvVar, clearEnvVars } = useShellStore();
-  const [open, setOpen] = useState(false);
   const { t } = useTranslation();
 
   const filledCount = envVars.filter((e) => e.key.trim()).length;
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <div className="border-t border-gray-800 bg-gray-900/50">
-        <CollapsibleTrigger asChild>
-          <button className="flex items-center gap-2 px-3 py-1.5 w-full text-xs text-gray-400 hover:text-emerald-400 transition-colors">
-            <Variable className="w-3.5 h-3.5" />
-            <span>
-              {t('shell.envVars') || 'Environment Variables'}
-              {filledCount > 0 && (
-                <Badge variant="outline" className="ml-1.5 text-[10px] px-1 py-0 h-4 border-emerald-500/30 text-emerald-400">
-                  {filledCount}
-                </Badge>
-              )}
-            </span>
-            <div className="flex-1" />
-            {open ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-          </button>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <div className="px-3 pb-3 space-y-1.5">
-            {envVars.map((entry, idx) => (
-              <div key={idx} className="flex items-center gap-1.5">
-                <Input
-                  value={entry.key}
-                  onChange={(e) => updateEnvVar(idx, 'key', e.target.value)}
-                  placeholder="KEY"
-                  className="h-6 text-xs font-mono bg-gray-800 border-gray-700 text-emerald-300 placeholder:text-gray-600 focus-visible:ring-emerald-500/30 w-1/3"
-                />
-                <span className="text-gray-600 text-xs">=</span>
-                <Input
-                  value={entry.value}
-                  onChange={(e) => updateEnvVar(idx, 'value', e.target.value)}
-                  placeholder="value"
-                  className="h-6 text-xs font-mono bg-gray-800 border-gray-700 text-emerald-300 placeholder:text-gray-600 focus-visible:ring-emerald-500/30 flex-1"
-                />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6 text-gray-500 hover:text-red-400 flex-shrink-0"
-                  onClick={() => removeEnvVar(idx)}
-                >
-                  <X className="w-3 h-3" />
-                </Button>
-              </div>
-            ))}
-            <div className="flex gap-1.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 text-xs text-emerald-400 hover:text-emerald-300"
-                onClick={addEnvVar}
-              >
-                <Plus className="w-3 h-3 mr-1" />
-                {t('shell.addEnv') || 'Add variable'}
-              </Button>
-              {filledCount > 0 && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 text-xs text-gray-500 hover:text-red-400"
-                  onClick={clearEnvVars}
-                >
-                  {t('shell.clearEnv') || 'Clear all'}
-                </Button>
-              )}
-            </div>
+    <div className="space-y-2">
+      <div className="space-y-1">
+        {envVars.map((entry, idx) => (
+          <div key={idx} className="flex items-center gap-1">
+            <Input
+              value={entry.key}
+              onChange={(e) => updateEnvVar(idx, 'key', e.target.value)}
+              placeholder="KEY"
+              className="h-7 text-xs font-mono bg-gray-800 border-gray-700 text-emerald-300 placeholder:text-gray-600 focus-visible:ring-emerald-500/30 w-1/3"
+            />
+            <span className="text-gray-600 text-xs">=</span>
+            <Input
+              value={entry.value}
+              onChange={(e) => updateEnvVar(idx, 'value', e.target.value)}
+              placeholder="value"
+              className="h-7 text-xs font-mono bg-gray-800 border-gray-700 text-emerald-300 placeholder:text-gray-600 focus-visible:ring-emerald-500/30 flex-1"
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 text-gray-500 hover:text-red-400 flex-shrink-0"
+              onClick={() => removeEnvVar(idx)}
+            >
+              <X className="w-3 h-3" />
+            </Button>
           </div>
-        </CollapsibleContent>
+        ))}
       </div>
-    </Collapsible>
+      <div className="flex gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 text-xs text-emerald-400 hover:text-emerald-300 border-gray-700"
+          onClick={addEnvVar}
+        >
+          <Plus className="w-3 h-3 mr-1" />
+          {t('shell.addEnv') || 'Добавить переменную'}
+        </Button>
+        {filledCount > 0 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 text-xs text-gray-500 hover:text-red-400"
+            onClick={clearEnvVars}
+          >
+            {t('shell.clearEnv') || 'Очистить все'}
+          </Button>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -257,12 +240,12 @@ function CreateProjectDialog({ onCreated }: { onCreated: () => void }) {
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white">
-          <Plus className="w-3.5 h-3.5 mr-1" />
-          {t('shell.createProject') || 'New Project'}
+        <Button size="sm" className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm bg-emerald-600 hover:bg-emerald-700 text-white">
+          <Plus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+          <span className="hidden sm:inline">{t('shell.createProject') || 'New Project'}</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+      <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FolderKanban className="w-5 h-5 text-emerald-500" />
@@ -527,7 +510,7 @@ function ProjectDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
+      <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Eye className="w-5 h-5 text-emerald-500" />
@@ -540,7 +523,7 @@ function ProjectDetailDialog({
           </div>
         ) : detail ? (
           <div className="space-y-3 text-sm">
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               <div>
                 <span className="text-xs text-muted-foreground">{t('shell.projectName') || 'Name'}</span>
                 <p className="font-medium">{detail.name}</p>
@@ -711,7 +694,7 @@ function RunProjectDialog({
           <Play className="w-3.5 h-3.5" />
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Play className="w-5 h-5 text-emerald-500" />
@@ -1016,6 +999,14 @@ function ProjectCard({
 
 export default function ShellTerminal() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
+  // On mobile, saved scripts sidebar is collapsed by default (hidden).
+  // User can toggle it with a button to avoid it taking space in the middle.
+  const [scriptsPanelOpen, setScriptsPanelOpen] = useState(false);
+  // Count of filled env vars — shown as a badge on the env tab
+  const filledEnvCount = useShellStore(s => s.envVars.filter(e => e.key.trim()).length);
   const {
     scripts, currentOutput, isExecuting, activeShell, sudoEnabled,
     addScript, removeScript, setCurrentOutput, appendOutput, setIsExecuting,
@@ -1283,26 +1274,18 @@ export default function ShellTerminal() {
 
   return (
     <RequirePermission permission="shell.execute">
-      <div className="flex h-[calc(100vh-7rem)] gap-4">
+      <div className="flex flex-col md:flex-row h-[calc(100vh-7rem)] gap-4 overflow-hidden">
         {/* Main content area */}
-        <div className="flex-1 flex flex-col min-w-0">
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'terminal' | 'projects')} className="flex flex-col flex-1">
-            <div className="flex items-center gap-3 mb-3">
-              <TabsList>
-                <TabsTrigger value="terminal" className="text-xs">
-                  <Terminal className="w-3.5 h-3.5 mr-1" />
-                  {t('shell.terminal') || 'Terminal'}
-                </TabsTrigger>
-                <TabsTrigger value="projects" className="text-xs">
-                  <FolderKanban className="w-3.5 h-3.5 mr-1" />
-                  {t('shell.projects') || 'Shell Projects'}
-                </TabsTrigger>
-              </TabsList>
-
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'terminal' | 'projects' | 'env')} className="flex flex-col flex-1 gap-0">
+            {/* Top toolbar — terminal controls (shell selector, sudo, clear, etc.).
+                Tabs are moved to the BOTTOM as a navigation bar so they're
+                always visible and accessible. */}
+            <div className="flex items-center gap-1 md:gap-2 mb-2 flex-wrap">
               {activeTab === 'terminal' && (
                 <>
                   <Select value={activeShell} onValueChange={(v) => setActiveShell(v as 'bash' | 'python3')}>
-                    <SelectTrigger className="w-32 h-8 text-xs">
+                    <SelectTrigger className="w-28 md:w-32 h-8 md:h-9 text-xs md:text-sm">
                       <Terminal className="w-3 h-3 mr-1" />
                       <SelectValue />
                     </SelectTrigger>
@@ -1351,10 +1334,24 @@ export default function ShellTerminal() {
                     <TooltipContent>{t('shell.listShells') || 'List available shells'}</TooltipContent>
                   </Tooltip>
 
+                  {/* Toggle saved scripts panel — mobile only (desktop always shows it) */}
+                  {isMobile && (
+                    <Button
+                      variant={scriptsPanelOpen ? 'default' : 'ghost'}
+                      size="icon"
+                      className="h-8 w-8 md:hidden"
+                      onClick={() => setScriptsPanelOpen(v => !v)}
+                      title={t('shell.savedScripts') || 'Saved scripts'}
+                    >
+                      <FileCode className="w-3.5 h-3.5" />
+                    </Button>
+                  )}
+
                   <div className="flex-1" />
 
-                  <Button variant="ghost" size="sm" onClick={() => setCurrentOutput('')}>
-                    {t('common.clear')}
+                  <Button variant="ghost" size="sm" className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm" onClick={() => setCurrentOutput('')}>
+                    <span className="hidden sm:inline">{t('common.clear')}</span>
+                    <span className="sm:hidden">clr</span>
                   </Button>
                 </>
               )}
@@ -1377,12 +1374,16 @@ export default function ShellTerminal() {
             </div>
 
             {/* ── Terminal Tab ──────────────────────────────────────────── */}
-            <TabsContent value="terminal" className="flex-1 flex flex-col min-h-0">
-              <Card className="flex-1 flex flex-col min-h-0 bg-gray-950 border-gray-800">
-                {/* Terminal output */}
+            <TabsContent value="terminal" className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <Card className="flex-1 flex flex-col min-h-0 overflow-hidden bg-gray-950 border-gray-800 py-0 gap-0">
+                {/* Terminal output — explicit height via calc so overflow-y-auto
+                    works reliably on mobile + rotate. flex-1 alone doesn't
+                    constrain height properly in nested flex/Tabs on some
+                    browsers, causing scroll to "bleed" to body. */}
                 <div
                   ref={terminalRef}
-                  className="flex-1 p-4 font-mono text-sm text-emerald-400 overflow-auto whitespace-pre-wrap leading-relaxed"
+                  className="p-4 font-mono text-sm text-emerald-400 overflow-y-auto overflow-x-hidden whitespace-pre-wrap leading-relaxed h-[calc(100vh-22rem)] md:h-[calc(100vh-20rem)] min-h-[200px] overscroll-contain"
+                  style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
                 >
                   {currentOutput ? (
                     renderOutput(currentOutput)
@@ -1471,9 +1472,21 @@ export default function ShellTerminal() {
                     rows={3}
                   />
                 </div>
+              </Card>
+            </TabsContent>
 
-                {/* Environment Variables Editor */}
-                <EnvEditor />
+            {/* ── Env Tab (Environment Variables) ────────────────────────── */}
+            <TabsContent value="env" className="flex-1 min-h-0">
+              <Card className="h-full flex flex-col overflow-hidden bg-gray-950 border-gray-800">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <Variable className="w-4 h-4 text-emerald-400" />
+                    {t('shell.envVars') || 'Переменные окружения'}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="flex-1 overflow-y-auto">
+                  <EnvEditor />
+                </CardContent>
               </Card>
             </TabsContent>
 
@@ -1505,12 +1518,40 @@ export default function ShellTerminal() {
                 )}
               </ScrollArea>
             </TabsContent>
+
+            {/* Bottom navigation bar — tabs (Терминал / Проекты / env).
+                Placed at the bottom so it's always visible and easy to tap,
+                like a mobile bottom-nav. Visible on all screen sizes. */}
+            <TabsList className="flex flex-row justify-around w-full h-12 flex-shrink-0 bg-gray-900 border border-gray-800 rounded-lg">
+              <TabsTrigger value="terminal" className="flex-1 flex flex-col items-center gap-0.5 text-xs py-1.5 data-[state=active]:bg-emerald-600/20 data-[state=active]:text-emerald-400 rounded-md">
+                <Terminal className="w-4 h-4" />
+                <span>{t('shell.terminal') || 'Терминал'}</span>
+              </TabsTrigger>
+              <TabsTrigger value="projects" className="flex-1 flex flex-col items-center gap-0.5 text-xs py-1.5 data-[state=active]:bg-emerald-600/20 data-[state=active]:text-emerald-400 rounded-md">
+                <FolderKanban className="w-4 h-4" />
+                <span>{t('shell.projects') || 'Проекты'}</span>
+              </TabsTrigger>
+              <TabsTrigger value="env" className="flex-1 flex flex-col items-center gap-0.5 text-xs py-1.5 data-[state=active]:bg-emerald-600/20 data-[state=active]:text-emerald-400 rounded-md relative">
+                <Variable className="w-4 h-4" />
+                <span>env</span>
+                {filledEnvCount > 0 && (
+                  <Badge variant="outline" className="absolute top-0.5 right-1/4 text-[9px] px-1 py-0 h-3 border-emerald-500/30 text-emerald-400 bg-gray-900">
+                    {filledEnvCount}
+                  </Badge>
+                )}
+              </TabsTrigger>
+            </TabsList>
           </Tabs>
         </div>
 
-        {/* ── Saved Scripts Sidebar (always visible) ─────────────────────── */}
-        <div className="w-72 flex-shrink-0">
-          <Card className="h-full flex flex-col">
+        {/* ── Saved Scripts Sidebar ───────────────────────────────────────
+            Desktop: always visible as a column on the right.
+            Mobile: HIDDEN by default (collapsed), toggled by a button in the
+            terminal toolbar. This prevents it from taking space in the middle
+            and pushing the terminal output around. */}
+        {(!isMobile || scriptsPanelOpen) && (
+        <div className="w-full md:w-72 flex-shrink-0 max-h-[30vh] md:max-h-none overflow-hidden">
+          <Card className="h-full flex flex-col overflow-hidden">
             <CardHeader className="pb-3">
               <CardTitle className="text-sm flex items-center gap-2">
                 <FileCode className="w-4 h-4" />
@@ -1654,6 +1695,7 @@ export default function ShellTerminal() {
             </ScrollArea>
           </Card>
         </div>
+        )}
       </div>
     </RequirePermission>
   );

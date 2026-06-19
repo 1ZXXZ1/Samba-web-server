@@ -350,6 +350,8 @@ export interface UserDetail {
  */
 export function parseUserDetail(username: string, text: string): UserDetail {
   const attrs = parseLdapAttributes(text);
+  const memberOf: string[] | undefined = Array.isArray(attrs.memberOf) ? attrs.memberOf : typeof attrs.memberOf === 'string' ? [attrs.memberOf] : undefined;
+  const { memberOf: _memberOf, ...restAttrs } = attrs;
 
   return {
     username,
@@ -367,9 +369,9 @@ export function parseUserDetail(username: string, text: string): UserDetail {
     whenChanged: typeof attrs.whenChanged === 'string' ? attrs.whenChanged : undefined,
     lastLogonTimestamp: typeof attrs.lastLogonTimestamp === 'string' ? attrs.lastLogonTimestamp : undefined,
     pwdLastSet: typeof attrs.pwdLastSet === 'string' ? attrs.pwdLastSet : undefined,
-    memberOf: Array.isArray(attrs.memberOf) ? attrs.memberOf : typeof attrs.memberOf === 'string' ? [attrs.memberOf] : undefined,
+    memberOf,
     dn: typeof attrs.dn === 'string' ? attrs.dn : undefined,
-    ...attrs,
+    ...restAttrs,
   };
 }
 
@@ -575,6 +577,7 @@ export function unwrapResponse(data: unknown): unknown {
 export function extractNameList(data: unknown): string[] {
   if (Array.isArray(data)) {
     return data.map((item: unknown) => {
+      if (item === null || item === undefined) return '';
       if (typeof item === 'string') return item.trim();
       if (item && typeof item === 'object') {
         const obj = item as Record<string, unknown>;

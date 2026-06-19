@@ -321,3 +321,251 @@
   vertical-align: middle;
   accent-color: oklch(0.55 0.2 250);
 }
+
+/* ─── Resizable dialogs (Management module) ────────────────────────── */
+/* Applied via .mgmt-resizable class on DialogContent. Allows the user
+ * to drag-resize the dialog from the bottom-right corner. The dialog
+ * content becomes scrollable when the user shrinks it below content size.
+ */
+.mgmt-resizable {
+  resize: both;
+  overflow: auto;
+  min-width: 480px;
+  min-height: 320px;
+  max-width: 98vw;
+  max-height: 95vh;
+}
+/* Visual resize handle indicator in the bottom-right corner */
+.mgmt-resizable::after {
+  content: '';
+  position: sticky;
+  bottom: 0;
+  right: 0;
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  margin-top: -16px;
+  pointer-events: none;
+  background:
+    linear-gradient(135deg, transparent 50%, oklch(0.65 0 0 / 0.4) 50%, oklch(0.65 0 0 / 0.4) 60%, transparent 60%,
+    transparent 70%, oklch(0.65 0 0 / 0.4) 70%, oklch(0.65 0 0 / 0.4) 80%, transparent 80%);
+}
+
+/* ─── Admin-revoked key banner ─────────────────────────────────────── */
+.mgmt-revoked-banner {
+  background: linear-gradient(90deg, oklch(0.95 0.05 25 / 0.8), oklch(0.92 0.06 25 / 0.6));
+  border-left: 3px solid oklch(0.65 0.22 25);
+  color: oklch(0.4 0.18 25);
+  animation: mgmt-banner-pulse 2.5s ease-in-out infinite;
+}
+.dark .mgmt-revoked-banner {
+  background: linear-gradient(90deg, oklch(0.3 0.08 25 / 0.4), oklch(0.25 0.06 25 / 0.3));
+  color: oklch(0.85 0.18 25);
+  border-left-color: oklch(0.7 0.22 25);
+}
+@keyframes mgmt-banner-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.75; }
+}
+
+/* ─── Audit clickable row affordance ───────────────────────────────── */
+.mgmt-audit-row {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.mgmt-audit-row:hover {
+  background: oklch(0.95 0 0 / 0.8) !important;
+}
+.dark .mgmt-audit-row:hover {
+  background: oklch(0.25 0 0 / 0.5) !important;
+}
+.mgmt-audit-row:hover .mgmt-audit-info-icon {
+  opacity: 1;
+  color: oklch(0.6 0.2 250);
+}
+.mgmt-audit-info-icon {
+  opacity: 0.3;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+/* ─── Force-landscape CSS fallback ──────────────────────────────────── */
+/* Applied to <body> when the user toggles rotate on a mobile portrait
+ * device AND the native Screen Orientation API is unavailable.
+ *
+ * The body is rotated 90deg clockwise and sized to fill the viewport
+ * in landscape orientation. All children (including portaled dialogs)
+ * are rotated together.
+ *
+ * Scrolling: body itself is the scroll container (overflow-y: auto).
+ * Internal h-screen / vh-based heights are overridden to use 100% of
+ * the rotated body so the app fills it correctly. Internal scroll
+ * areas (main, ScrollArea) still work via their own overflow-auto.
+ */
+body.force-landscape-css {
+  transform: rotate(90deg);
+  transform-origin: top left;
+  position: fixed;
+  top: 0;
+  left: 100vw;
+  width: 100vh;
+  height: 100vw;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* Enable momentum scrolling on iOS */
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Override h-screen → 100% so the app fills the rotated body */
+body.force-landscape-css .h-screen {
+  height: 100% !important;
+  /* Allow internal content to expand beyond viewport if needed,
+     body will scroll. Remove overflow-hidden from the root flex container. */
+  overflow: visible !important;
+}
+
+/* Override vh-based calc heights → 100% based */
+body.force-landscape-css .h-\[calc\(100vh-4rem\)\] {
+  height: calc(100% - 4rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-5rem\)\] {
+  height: calc(100% - 5rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-7rem\)\] {
+  height: calc(100% - 7rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-14rem\)\] {
+  height: calc(100% - 14rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-18rem\)\] {
+  height: calc(100% - 18rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-20rem\)\] {
+  height: calc(100% - 20rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-22rem\)\] {
+  height: calc(100% - 22rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-16rem\)\] {
+  height: calc(100% - 16rem) !important;
+}
+body.force-landscape-css .h-\[calc\(100vh-22rem\)\] {
+  height: calc(100% - 22rem) !important;
+}
+body.force-landscape-css .max-h-\[calc\(100vh-12rem\)\] {
+  max-height: calc(100% - 12rem) !important;
+}
+body.force-landscape-css .max-h-\[25vh\] {
+  max-height: 25% !important;
+}
+body.force-landscape-css .max-h-\[35vh\] {
+  max-height: 35% !important;
+}
+
+/* Override vh-based max-heights on dialogs → % based */
+body.force-landscape-css .max-h-\[50vh\] {
+  max-height: 50% !important;
+}
+body.force-landscape-css .max-h-\[65vh\] {
+  max-height: 65% !important;
+}
+body.force-landscape-css .max-h-\[70vh\] {
+  max-height: 70% !important;
+}
+body.force-landscape-css .max-h-\[85vh\] {
+  max-height: 85% !important;
+}
+body.force-landscape-css .max-h-\[90vh\] {
+  max-height: 90% !important;
+}
+body.force-landscape-css .max-h-\[95vh\] {
+  max-height: 95% !important;
+}
+
+/* Ensure Radix Dialog overlays fill the rotated body correctly.
+   In force-landscape CSS mode, the body is rotated. Radix Dialog portals
+   are children of <body>, so they're rotated too. We use position: absolute
+   (not fixed) so the wrapper is positioned relative to the rotated body,
+   not the viewport. */
+body.force-landscape-css [data-radix-popper-content-wrapper] {
+  position: absolute !important;
+  inset: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  z-index: 50 !important;
+}
+
+/* Radix Dialog content — in force-landscape CSS mode, the body is rotated.
+   position: fixed elements are positioned relative to the VIEWPORT (not the
+   rotated body), so a fixed dialog would appear in the wrong place.
+   Solution: use position: absolute so the dialog is positioned relative to
+   the rotated body. The body has overflow-y: auto, so the dialog (centered
+   with top/left 50% + translate) will be correctly centered in the rotated
+   landscape view. */
+body.force-landscape-css [data-slot="dialog-content"] {
+  max-height: 90% !important;
+  position: absolute !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) !important;
+}
+
+body.force-landscape-css [data-slot="dialog-overlay"] {
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 49 !important;
+}
+
+/* In force-landscape CSS mode, the main content area should scroll
+   vertically so the user can scroll up/down through long content
+   (e.g. user cards list, chat messages, terminal output). */
+body.force-landscape-css main {
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Any element with overflow-y-auto should be scrollable in force-landscape.
+   touch-action: pan-y ensures touch scrolling works on rotated body. */
+body.force-landscape-css .overflow-y-auto,
+body.force-landscape-css .overflow-auto {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y !important;
+}
+
+/* Horizontal scrollable elements (tabs, tables) — pan-x for touch scrolling */
+body.force-landscape-css .overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x !important;
+}
+
+/* ScrollArea components (Radix) should also scroll */
+body.force-landscape-css [data-radix-scroll-area-viewport] {
+  max-height: 100% !important;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y !important;
+}
+
+/* ─── Sidebar drawer in force-landscape mode ────────────────────────── */
+/* The sidebar uses position:fixed inset-y-0, which is relative to the
+   actual viewport. In CSS-rotated body mode, fixed elements are NOT
+   rotated (they're positioned in viewport space). This breaks the
+   sidebar drawer — it would appear in the wrong place.
+   Solution: override the sidebar to use position:absolute so it's
+   relative to the rotated body, and use h-full instead of inset-y-0. */
+body.force-landscape-css [data-sidebar] {
+  position: absolute !important;
+  inset: 0 auto 0 0 !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Backdrop for sidebar drawer — also absolute in force-landscape */
+body.force-landscape-css [data-sidebar-backdrop] {
+  position: absolute !important;
+  inset: 0 !important;
+}
+
+

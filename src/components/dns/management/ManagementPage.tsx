@@ -14,7 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Card } from '@/components/ui/card';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
@@ -763,12 +763,12 @@ export default function ManagementPage() {
                       {t('management.createRole')}
                     </Button>
                   </DialogTrigger>
-                  <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
-                    <DialogHeader>
+                  <DialogContent className="max-w-lg max-h-[85vh] flex flex-col gap-0 p-0 overflow-hidden">
+                    <DialogHeader className="px-6 pt-6 pb-3 border-b flex-shrink-0">
                       <DialogTitle>{t('management.createRole')}</DialogTitle>
                       <DialogDescription className="sr-only">{t('management.createRole')}</DialogDescription>
                     </DialogHeader>
-                    <div className="space-y-3">
+                    <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">
                       <div className="space-y-1">
                         <Label className="text-xs">{t('common.name')} *</Label>
                         <Input
@@ -843,10 +843,16 @@ export default function ManagementPage() {
                           <p className="text-xs text-muted-foreground py-2">{t('management.loadingPermissions')}</p>
                         )}
                       </div>
-                      <Button onClick={createRole} disabled={!newRole.name} className="w-full">
+                    </div>
+                    <DialogFooter className="px-6 py-4 border-t bg-background flex-shrink-0">
+                      <Button variant="outline" onClick={() => setCreateRoleDialogOpen(false)} className="mr-auto">
+                        {t('common.cancel')}
+                      </Button>
+                      <Button onClick={createRole} disabled={!newRole.name}>
+                        <Plus className="w-4 h-4 mr-1" />
                         {t('management.createRole')}
                       </Button>
-                    </div>
+                    </DialogFooter>
                   </DialogContent>
                 </Dialog>
 

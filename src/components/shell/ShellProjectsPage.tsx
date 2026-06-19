@@ -22,6 +22,8 @@ import { Separator } from '@/components/ui/separator';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 const statusColors: Record<string, string> = {
   creating: 'bg-purple-500/20 text-purple-400',
@@ -230,12 +232,12 @@ function CreateProjectDialog({ onCreated }: { onCreated: () => void }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" className="h-8 text-xs">
-          <Plus className="w-3.5 h-3.5 mr-1" />
-          {t('shellProjects.create')}
+        <Button size="sm" className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm bg-emerald-600 hover:bg-emerald-700">
+          <Plus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+          <span className="hidden sm:inline">{t('shellProjects.create')}</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t('shellProjects.createProject')}</DialogTitle>
         </DialogHeader>
@@ -248,7 +250,7 @@ function CreateProjectDialog({ onCreated }: { onCreated: () => void }) {
             <Label className="text-xs">{t('shellProjects.runCommand')}</Label>
             <Input value={runCommand} onChange={e => setRunCommand(e.target.value)} placeholder="./run.sh" className="h-8 text-sm" />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <Label className="text-xs">{t('shellProjects.owner')}</Label>
               <Input value={owner} onChange={e => setOwner(e.target.value)} placeholder="admin" className="h-8 text-sm" />
@@ -258,7 +260,7 @@ function CreateProjectDialog({ onCreated }: { onCreated: () => void }) {
               <Input value={tags} onChange={e => setTags(e.target.value)} placeholder="prod, v2" className="h-8 text-sm" />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <Label className="text-xs">{t('shellProjects.timeout')}</Label>
               <Input type="number" value={timeout} onChange={e => setTimeout_(parseInt(e.target.value) || 300)} className="h-8 text-sm" />
@@ -293,6 +295,9 @@ function CreateProjectDialog({ onCreated }: { onCreated: () => void }) {
 
 export default function ShellProjectsPage() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
   const { projects, isLoadingProjects, setProjects, setIsLoadingProjects } = useShellStore();
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterTag, setFilterTag] = useState('');
@@ -319,20 +324,21 @@ export default function ShellProjectsPage() {
   return (
     <RequirePermission permission="shell.execute">
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
+        {/* Toolbar - title row + controls row. Wraps on mobile. */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-lg font-semibold flex items-center gap-2">
-            <FolderSync className="w-5 h-5 text-emerald-400" />
-            {t('shellProjects.title')}
+            <FolderSync className="w-5 h-5 text-emerald-400 flex-shrink-0" />
+            <span className="truncate">{t('shellProjects.title')}</span>
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 md:gap-2 flex-wrap">
             <Input
               value={filterTag}
               onChange={e => setFilterTag(e.target.value)}
               placeholder={t('shellProjects.filterTag')}
-              className="h-8 w-40 text-xs"
+              className="h-8 md:h-9 w-32 md:w-40 text-xs md:text-sm"
             />
             <Select value={filterStatus} onValueChange={setFilterStatus}>
-              <SelectTrigger className="h-8 w-36 text-xs">
+              <SelectTrigger className="h-8 md:h-9 w-32 md:w-36 text-xs md:text-sm">
                 <SelectValue placeholder={t('shellProjects.filterStatus')} />
               </SelectTrigger>
               <SelectContent>
@@ -346,9 +352,9 @@ export default function ShellProjectsPage() {
                 <SelectItem value="deleting">{t('shellProjects.statusDeleting')}</SelectItem>
               </SelectContent>
             </Select>
-            <Button size="sm" variant="outline" className="h-8" onClick={fetchProjects}>
-              <RefreshCw className="w-3.5 h-3.5 mr-1" />
-              {t('common.refresh')}
+            <Button size="sm" variant="outline" className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm" onClick={fetchProjects}>
+              <RefreshCw className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+              <span className="hidden sm:inline">{t('common.refresh')}</span>
             </Button>
             <CreateProjectDialog onCreated={fetchProjects} />
           </div>

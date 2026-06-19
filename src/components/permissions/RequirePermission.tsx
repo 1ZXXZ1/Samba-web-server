@@ -8,9 +8,10 @@ import { useTranslation } from 'react-i18next';
 interface RequirePermissionProps {
   permission: string;
   children: React.ReactNode;
+  fallback?: React.ReactNode;
 }
 
-export function RequirePermission({ permission, children }: RequirePermissionProps) {
+export function RequirePermission({ permission, children, fallback }: RequirePermissionProps) {
   const { hasPermission } = useAuthStore();
   const { t } = useTranslation();
 
@@ -18,6 +19,11 @@ export function RequirePermission({ permission, children }: RequirePermissionPro
 
   if (permitted) {
     return <>{children}</>;
+  }
+
+  // If a custom fallback is provided, render it instead of the blurred overlay
+  if (fallback !== undefined) {
+    return <>{fallback}</>;
   }
 
   return (

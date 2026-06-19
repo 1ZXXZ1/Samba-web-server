@@ -10,7 +10,7 @@ import {
   type UserDetail,
 } from '@/lib/parsers';
 import AttributeViewer from '@/components/shared/AttributeViewer';
-import ColumnCustomizer, { useColumnConfig, type ColumnDef } from '@/components/shared/ColumnCustomizer';
+import ColumnCustomizer, { useColumnConfig, extractAllKeys, type ColumnDef } from '@/components/shared/ColumnCustomizer';
 import { ResizeHandle } from '@/components/shared/ResizableTable';
 import {
   UserPlus, Trash2, KeyRound, UserCheck, UserX,
@@ -31,9 +31,20 @@ import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 export default function UsersPage() {
   const { t } = useTranslation();
+  // useIsMobile checks the SHORT side of the screen, so it returns true
+  // even when a phone is rotated to landscape (e.g. Oppo Reno 11F in ⟳ mode:
+  // viewport ~920×412, short side 412 < 768 → still mobile → show cards).
+  const isMobile = useIsMobile();
+  // effectiveLandscape: true when device is in landscape (natural or ⟳ forced).
+  // Used to show icon-only tabs in Edit User dialog (text would overflow in
+  // the narrow rotated viewport).
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
   const [users, setUsers] = useState<UserDetail[]>([]);
   const [loading, setLoading] = useState(false);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -46,6 +57,9 @@ export default function UsersPage() {
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [editUsername, setEditUsername] = useState('');
   const [editLoading, setEditLoading] = useState(false);
+  // Active edit tab — used to show the tab's text label centered in ⟳ mode
+  // (where tabs are icon-only, the user needs to see what they selected).
+  const [editActiveTab, setEditActiveTab] = useState('password');
 
   // Edit form fields
   const [editPassword, setEditPassword] = useState('');
@@ -70,6 +84,14 @@ export default function UsersPage() {
     unix_home: '', uid: '', uid_number: 0, gid_number: 0,
     gecos: '', login_shell: '',
   });
+  // Admin groups for "Make Admin" feature
+  const [adminGroups, setAdminGroups] = useState({
+    'Domain Admins': false,
+    'Schema Admins': false,
+    'Enterprise Admins': false,
+    'Group Policy Creator Owners': false,
+    'Administrators': false,
+  });
 
   const defaultColumns: ColumnDef[] = [
     { key: '#', label: '#', visible: true, removable: false },
@@ -81,13 +103,14 @@ export default function UsersPage() {
     { key: 'userAccountControl', label: t('common.status'), visible: true },
     { key: 'actions', label: t('common.actions'), visible: true, removable: false },
   ];
-  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('users', defaultColumns);
+  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, visibleColumns, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('users', defaultColumns);
 
   // Compute all data keys from loaded users for the customizer
   const userDataKeys = useMemo(() => {
-    const keySet = new Set<string>();
-    users.forEach(u => Object.keys(u).forEach(k => keySet.add(k)));
-    return [...keySet].sort();
+    // Use extractAllKeys to get ALL keys including nested objects,
+    // not just top-level keys. This ensures ColumnCustomizer shows
+    // all available fields from LDAP data.
+    return extractAllKeys(users as unknown as Record<string, unknown>[]);
   }, [users]);
 
   const loadUsers = useCallback(async () => {
@@ -291,13 +314,28 @@ export default function UsersPage() {
   const createUser = useCallback(async () => {
     try {
       await api.post('/users/', newUser);
+      // Add to admin groups if selected
+      const groupsToAdd = Object.entries(adminGroups).filter(([, v]) => v).map(([k]) => k);
+      for (const group of groupsToAdd) {
+        try {
+          await api.post(`/groups/${encodeURIComponent(group)}/members`, { members: [newUser.username] });
+        } catch (grpErr) {
+          console.warn(`Failed to add ${newUser.username} to ${group}:`, grpErr);
+          toast.error(t('users.failedAddToGroup', { group }));
+        }
+      }
       toast.success(`${t('users.userCreated')}: ${newUser.username}`);
+      if (groupsToAdd.length > 0) {
+        toast.info(t('users.addedToGroups', { groups: groupsToAdd.join(', ') }));
+      }
       setCreateDialogOpen(false);
+      // Reset admin groups
+      setAdminGroups({ 'Domain Admins': false, 'Schema Admins': false, 'Enterprise Admins': false, 'Group Policy Creator Owners': false, 'Administrators': false });
     } catch (err: unknown) {
       const error = err as { response?: { data?: { detail?: string; message?: string } }; message?: string };
       toast.error(safeToastMessage(error?.response?.data?.detail || error?.response?.data?.message || error?.message, t('users.failedCreate')));
     }
-  }, [newUser, t]);
+  }, [newUser, adminGroups, t]);
 
   const deleteUser = useCallback(async (username: string) => {
     if (!confirm(`${t('users.confirmDelete')}: ${username}?`)) return;
@@ -330,6 +368,7 @@ export default function UsersPage() {
     setEditNewSamName('');
     setEditNewParentDn('');
     setEditSensitiveOn(false);
+    setEditActiveTab('password');
     setEditDialogOpen(true);
   }, []);
 
@@ -424,9 +463,24 @@ export default function UsersPage() {
     } finally { setEditLoading(false); }
   }, [editUsername, t]);
 
-  const filteredUsers = users.filter(u =>
-    !searchQuery || Object.values(u).some(v => String(v).toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  const filteredUsers = users.filter(u => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    // Search across all values — handle arrays and nested objects (LDAP
+    // often returns array values like memberOf: ["CN=...", "CN=..."]).
+    // Stringify each value safely and check if it contains the query.
+    const matchesValue = (v: unknown): boolean => {
+      if (v === null || v === undefined) return false;
+      if (Array.isArray(v)) {
+        return v.some(item => matchesValue(item));
+      }
+      if (typeof v === 'object') {
+        return Object.values(v as Record<string, unknown>).some(item => matchesValue(item));
+      }
+      return String(v).toLowerCase().includes(q);
+    };
+    return Object.values(u).some(v => matchesValue(v));
+  });
 
   // Get user account status from userAccountControl
   const isAccountDisabled = (uac?: string): boolean => {
@@ -447,18 +501,18 @@ export default function UsersPage() {
 
   return (
     <RequirePermission permission="user.list">
-      <div className="space-y-4">
-        {/* Toolbar */}
-        <div className="flex items-center gap-2 flex-wrap">
+      <div className="space-y-2 md:space-y-4">
+        {/* Toolbar - compact on mobile, full on desktop */}
+        <div className="flex items-center gap-1 md:gap-2 flex-wrap">
           <RequirePermission permission="user.create">
             <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
               <DialogTrigger asChild>
-                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700">
-                  <UserPlus className="w-4 h-4 mr-1" />
-                  {t('users.createUser')}
+                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+                  <UserPlus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+                  <span className="hidden sm:inline">{t('users.createUser')}</span>
                 </Button>
               </DialogTrigger>
-              <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+              <DialogContent className="max-w-[95vw] md:max-w-2xl max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>{t('users.createUser')}</DialogTitle>
                   <DialogDescription className="sr-only">{t('users.createUser')}</DialogDescription>
@@ -466,7 +520,7 @@ export default function UsersPage() {
                 <div className="grid gap-3">
                   {/* Account section */}
                   <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{t('users.accountSection')}</div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.username')} *</Label>
                       <Input value={newUser.username} onChange={(e) => setNewUser(p => ({ ...p, username: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -502,7 +556,7 @@ export default function UsersPage() {
                   {/* Personal info section */}
                   <Separator />
                   <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{t('users.personalSection')}</div>
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.givenName')}</Label>
                       <Input value={newUser.given_name} onChange={(e) => setNewUser(p => ({ ...p, given_name: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -520,7 +574,7 @@ export default function UsersPage() {
                   {/* Contact section */}
                   <Separator />
                   <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{t('users.contactSection')}</div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.mail')}</Label>
                       <Input value={newUser.mail_address} onChange={(e) => setNewUser(p => ({ ...p, mail_address: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -530,7 +584,7 @@ export default function UsersPage() {
                       <Input value={newUser.internet_address} onChange={(e) => setNewUser(p => ({ ...p, internet_address: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.telephone')}</Label>
                       <Input value={newUser.telephone_number} onChange={(e) => setNewUser(p => ({ ...p, telephone_number: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -544,7 +598,7 @@ export default function UsersPage() {
                   {/* Organization section */}
                   <Separator />
                   <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{t('users.organizationSection')}</div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.jobTitle')}</Label>
                       <Input value={newUser.job_title} onChange={(e) => setNewUser(p => ({ ...p, job_title: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -554,7 +608,7 @@ export default function UsersPage() {
                       <Input value={newUser.department} onChange={(e) => setNewUser(p => ({ ...p, department: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.company')}</Label>
                       <Input value={newUser.company} onChange={(e) => setNewUser(p => ({ ...p, company: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -568,7 +622,7 @@ export default function UsersPage() {
                   {/* Profile / Logon section */}
                   <Separator />
                   <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{t('users.profileSection')}</div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.profilePath')}</Label>
                       <Input value={newUser.profile_path} onChange={(e) => setNewUser(p => ({ ...p, profile_path: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -578,7 +632,7 @@ export default function UsersPage() {
                       <Input value={newUser.script_path} onChange={(e) => setNewUser(p => ({ ...p, script_path: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.homeDrive')}</Label>
                       <Input value={newUser.home_drive} onChange={(e) => setNewUser(p => ({ ...p, home_drive: e.target.value }))} className="h-8 text-sm" autoComplete="off" placeholder="e.g. Z:" />
@@ -596,7 +650,7 @@ export default function UsersPage() {
                     <Switch checked={newUser.rfc2307_from_nss} onCheckedChange={(v) => setNewUser(p => ({ ...p, rfc2307_from_nss: v }))} />
                     <Label className="text-xs">{t('users.rfc2307FromNss')}</Label>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.nisDomain')}</Label>
                       <Input value={newUser.nis_domain} onChange={(e) => setNewUser(p => ({ ...p, nis_domain: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -606,7 +660,7 @@ export default function UsersPage() {
                       <Input value={newUser.unix_home} onChange={(e) => setNewUser(p => ({ ...p, unix_home: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.uid')}</Label>
                       <Input value={newUser.uid} onChange={(e) => setNewUser(p => ({ ...p, uid: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -620,7 +674,7 @@ export default function UsersPage() {
                       <Input type="number" value={newUser.gid_number} onChange={(e) => setNewUser(p => ({ ...p, gid_number: Number(e.target.value) }))} className="h-8 text-sm" autoComplete="off" />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('users.gecos')}</Label>
                       <Input value={newUser.gecos} onChange={(e) => setNewUser(p => ({ ...p, gecos: e.target.value }))} className="h-8 text-sm" autoComplete="off" />
@@ -631,6 +685,27 @@ export default function UsersPage() {
                     </div>
                   </div>
 
+                  {/* Admin Groups section */}
+                  <Separator />
+                  <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+                    <ShieldAlert className="w-3 h-3 text-red-400" />
+                    {t('users.adminGroupsSection')}
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">{t('users.adminGroupsHint')}</p>
+                  <div className="space-y-1.5">
+                    {Object.entries(adminGroups).map(([group, checked]) => (
+                      <label key={group} className="flex items-center gap-2 cursor-pointer hover:bg-accent/30 rounded px-1 py-0.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setAdminGroups(prev => ({ ...prev, [group]: !prev[group as keyof typeof prev] }))}
+                          className="w-3.5 h-3.5 rounded"
+                        />
+                        <span className="text-xs">{group}</span>
+                      </label>
+                    ))}
+                  </div>
+
                   <Button onClick={createUser} disabled={!newUser.username} className="w-full">
                     {t('users.createUser')}
                   </Button>
@@ -639,25 +714,20 @@ export default function UsersPage() {
             </Dialog>
           </RequirePermission>
 
-          <div className="relative flex-1 max-w-xs">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('users.searchUsers')}
-              className="h-8 text-sm pl-8"
-            />
-          </div>
-
           <div className="flex-1" />
 
           {detailsLoading && (
-            <Badge variant="outline" className="text-xs">
+            <Badge variant="outline" className="text-[10px] md:text-xs">
               <Loader2 className="w-3 h-3 mr-1 animate-spin" />
-              {t('users.loadingDetails')}
+              <span className="hidden sm:inline">{t('users.loadingDetails')}</span>
+              <span className="sm:hidden">…</span>
             </Badge>
           )}
 
+          {/* Column customizer — available on all devices.
+              On mobile it opens as a dialog (list of columns with checkboxes,
+              drag to reorder, add custom columns). Hidden columns are hidden
+              from both desktop table and mobile cards. */}
           <ColumnCustomizer
             entityType="users"
             columns={colConfig}
@@ -665,30 +735,181 @@ export default function UsersPage() {
             dataKeys={userDataKeys}
           />
 
-          <Button variant="outline" size="sm" onClick={loadUsers} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1 ${loading ? 'animate-spin' : ''}`} />
-            {t('common.refresh')}
+          <Button variant="outline" size="sm" onClick={loadUsers} disabled={loading} className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+            <RefreshCw className={`w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
         </div>
 
-        {/* Users table */}
+        {/* Full-width search row — single field, works on all breakpoints.
+            Use type="text" (not "search") to avoid native browser clear
+            button overlapping our custom one. */}
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none z-10" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('users.searchUsers')}
+            className="h-10 md:h-9 text-sm pl-10 pr-10 w-full bg-background"
+            autoComplete="off"
+            type="text"
+            inputMode="search"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 z-10 flex items-center justify-center text-muted-foreground hover:text-foreground rounded"
+              onClick={() => setSearchQuery('')}
+              title="Очистить"
+            >
+              <span className="text-lg leading-none">×</span>
+            </button>
+          )}
+        </div>
+
+        {/* Mobile card view — shown when isMobile (checks short screen side,
+            so it works in ⟳ rotate mode too, not just narrow viewport).
+            Uses max-height + overflow-y-auto so cards scroll independently
+            of the page — works in both portrait and ⟳ landscape modes. */}
+        {isMobile && (
+        <div className="space-y-2 max-h-[calc(100vh-12rem)] overflow-y-auto pb-4" style={{ WebkitOverflowScrolling: 'touch' }}>
+          {loading ? (
+            <div className="text-center py-8">
+              <Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" />
+            </div>
+          ) : filteredUsers.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground text-sm">
+              {t('common.noData')}
+            </div>
+          ) : (
+            filteredUsers.map((user, i) => {
+              const apiName = getApiName(user);
+              const displayName = getDisplayName(user);
+              const disabled = isAccountDisabled(user.userAccountControl as string);
+              // Show ALL visible columns from ColumnCustomizer as metadata in the card,
+              // except # and actions (handled separately). This includes custom columns
+              // the user added (e.g. krbtgt, whenCreated, etc.).
+              const extraCols = visibleColumns.filter(c =>
+                c.key !== '#' && c.key !== 'actions' &&
+                c.key !== 'sAMAccountName' // already shown as displayName
+              );
+              return (
+                <Card key={`m-${apiName}-${i}`} className={`p-3 ${disabled ? 'opacity-60' : ''}`}>
+                  <div className="flex items-start gap-2">
+                    <div className="flex-shrink-0 w-9 h-9 rounded-full bg-blue-500/10 flex items-center justify-center">
+                      <UserIcon className="w-4 h-4 text-blue-400" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-sm truncate">{displayName}</span>
+                        {disabled && (
+                          <Badge variant="outline" className="text-[10px] text-red-400 border-red-400/30">
+                            {t('common.disabled')}
+                          </Badge>
+                        )}
+                      </div>
+                      {(user.sn || user.givenName) && (
+                        <div className="text-xs text-muted-foreground truncate mt-0.5">
+                          {[user.givenName, user.sn].filter(Boolean).join(' ')}
+                        </div>
+                      )}
+                      {user.mail && (
+                        <div className="flex items-center gap-1 mt-0.5 text-xs text-muted-foreground truncate">
+                          <Mail className="w-3 h-3 flex-shrink-0" />
+                          <span className="truncate">{user.mail}</span>
+                        </div>
+                      )}
+                      {user.whenChanged && (
+                        <div className="text-[10px] font-mono text-muted-foreground mt-0.5">
+                          {String(user.whenChanged)}
+                        </div>
+                      )}
+                      {/* Extra visible columns from ColumnCustomizer.
+                          Custom columns appear here as "key: value" rows. */}
+                      {extraCols.length > 0 && (
+                        <div className="mt-1.5 pt-1.5 border-t border-border/50 space-y-0.5">
+                          {extraCols.map(col => {
+                            const val = user[col.key as keyof typeof user];
+                            if (val === null || val === undefined || val === '') return null;
+                            return (
+                              <div key={col.key} className="flex items-start gap-1 text-[10px]">
+                                <span className="font-mono text-muted-foreground/70 flex-shrink-0">{col.label}:</span>
+                                <span className="font-mono text-muted-foreground truncate">{String(val)}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  {/* Action buttons - always visible on mobile (no hover) */}
+                  <div className="flex gap-1 mt-2 pt-2 border-t justify-end">
+                    <RequirePermission permission="user.show">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => showUser(apiName)} title={t('common.show')}>
+                        <Eye className="w-4 h-4" />
+                      </Button>
+                    </RequirePermission>
+                    <RequirePermission permission="user.enable">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditDialog(apiName)} title={t('common.edit')}>
+                        <PenLine className="w-4 h-4 text-blue-400" />
+                      </Button>
+                    </RequirePermission>
+                    <RequirePermission permission="user.enable">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => toggleUser(apiName, 'enable')} title={t('users.enableUser')}>
+                        <UserCheck className="w-4 h-4 text-green-400" />
+                      </Button>
+                    </RequirePermission>
+                    <RequirePermission permission="user.disable">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => toggleUser(apiName, 'disable')} title={t('users.disableUser')}>
+                        <UserX className="w-4 h-4 text-amber-400" />
+                      </Button>
+                    </RequirePermission>
+                    <RequirePermission permission="user.delete">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => deleteUser(apiName)} title={t('common.delete')}>
+                        <Trash2 className="w-4 h-4 text-red-400" />
+                      </Button>
+                    </RequirePermission>
+                  </div>
+                </Card>
+              );
+            })
+          )}
+        </div>
+        )}
+
+        {/* Desktop table — shown when NOT mobile (desktop / wide tablet). */}
+        {!isMobile && (
         <Card className="overflow-hidden">
           <ScrollArea className="h-[calc(100vh-14rem)]">
             <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  {isColumnVisible('#') && <TableHead className="w-12 relative">#<ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} /></TableHead>}
-                  {isColumnVisible('sAMAccountName') && <TableHead style={{ width: getColumnWidth('sAMAccountName') || undefined, minWidth: '140px' }} className="relative">{t('users.username')}<ResizeHandle onResize={(d) => setColumnWidth('sAMAccountName', (getColumnWidth('sAMAccountName') || 150) + d)} /></TableHead>}
-                  {isColumnVisible('sn') && <TableHead style={{ width: getColumnWidth('sn') || undefined, minWidth: '100px' }} className="relative">{t('users.surname')}<ResizeHandle onResize={(d) => setColumnWidth('sn', (getColumnWidth('sn') || 120) + d)} /></TableHead>}
-                  {isColumnVisible('givenName') && <TableHead style={{ width: getColumnWidth('givenName') || undefined, minWidth: '100px' }} className="relative">{t('users.givenName')}<ResizeHandle onResize={(d) => setColumnWidth('givenName', (getColumnWidth('givenName') || 120) + d)} /></TableHead>}
-                  {isColumnVisible('mail') && <TableHead style={{ width: getColumnWidth('mail') || undefined, minWidth: '180px' }} className="relative">{t('users.mail')}<ResizeHandle onResize={(d) => setColumnWidth('mail', (getColumnWidth('mail') || 200) + d)} /></TableHead>}
-                  {isColumnVisible('whenChanged') && <TableHead style={{ width: getColumnWidth('whenChanged') || undefined, minWidth: '160px' }} className="relative">whenChanged<ResizeHandle onResize={(d) => setColumnWidth('whenChanged', (getColumnWidth('whenChanged') || 160) + d)} /></TableHead>}
-                  {isColumnVisible('userAccountControl') && <TableHead style={{ width: getColumnWidth('userAccountControl') || undefined, minWidth: '100px' }} className="relative">{t('common.status')}<ResizeHandle onResize={(d) => setColumnWidth('userAccountControl', (getColumnWidth('userAccountControl') || 100) + d)} /></TableHead>}
-                  {extraVisibleColumns.map(col => (
-                    <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined, minWidth: '100px' }} className="relative">{col.label}<ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} /></TableHead>
-                  ))}
-                  {isColumnVisible('actions') && <TableHead className="w-56">{t('common.actions')}</TableHead>}
+                  {visibleColumns.map(col => {
+                    // Render each visible column header in the configured order
+                    if (col.key === '#') {
+                      return <TableHead key={col.key} className="w-12 relative sticky top-0 bg-card z-10">#<ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} /></TableHead>;
+                    }
+                    if (col.key === 'actions') {
+                      return <TableHead key={col.key} className="w-56 sticky top-0 bg-card z-10">{t('common.actions')}</TableHead>;
+                    }
+                    // For built-in and extra columns, render by key with appropriate label
+                    const label = col.removable ? col.label : (
+                      col.key === 'sAMAccountName' ? t('users.username') :
+                      col.key === 'sn' ? t('users.surname') :
+                      col.key === 'givenName' ? t('users.givenName') :
+                      col.key === 'mail' ? t('users.mail') :
+                      col.key === 'whenChanged' ? 'whenChanged' :
+                      col.key === 'userAccountControl' ? t('common.status') :
+                      col.label
+                    );
+                    return (
+                      <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined, minWidth: col.removable ? '100px' : '120px' }} className="relative sticky top-0 bg-card z-10">
+                        {label}
+                        <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
+                      </TableHead>
+                    );
+                  })}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -711,68 +932,99 @@ export default function UsersPage() {
                     const disabled = isAccountDisabled(user.userAccountControl as string);
                     return (
                       <TableRow key={`${apiName}-${i}`} className={`group ${disabled ? 'opacity-60' : ''} hover:bg-accent/50`}>
-                        {isColumnVisible('#') && <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>}
-                        {isColumnVisible('sAMAccountName') && <TableCell>
-                          <div className="flex items-center gap-2">
-                            <UserIcon className="w-4 h-4 text-blue-400 flex-shrink-0" />
-                            <span className="font-medium">{displayName}</span>
-                            {disabled && <Badge variant="outline" className="text-[10px] text-red-400 border-red-400/30">{t('common.disabled')}</Badge>}
-                          </div>
-                        </TableCell>}
-                        {isColumnVisible('sn') && <TableCell className="text-sm whitespace-nowrap">{String(user.sn || user.surname || '')}</TableCell>}
-                        {isColumnVisible('givenName') && <TableCell className="text-sm whitespace-nowrap">{String(user.givenName || '')}</TableCell>}
-                        {isColumnVisible('mail') && <TableCell className="text-sm">
-                          {user.mail ? (
-                            <span className="flex items-center gap-1">
-                              <Mail className="w-3 h-3 text-muted-foreground flex-shrink-0" />
-                              <span className="truncate">{user.mail}</span>
-                            </span>
-                          ) : ''}
-                        </TableCell>}
-                        {isColumnVisible('whenChanged') && <TableCell className="text-xs font-mono text-muted-foreground whitespace-nowrap">{String(user.whenChanged || '')}</TableCell>}
-                        {isColumnVisible('userAccountControl') && <TableCell>
-                          {user.userAccountControl ? (
-                            <Badge variant={disabled ? 'destructive' : 'default'} className="text-[10px]">
-                              {disabled ? t('common.disabled') : t('common.active')}
-                            </Badge>
-                          ) : ''}
-                        </TableCell>}
-                        {extraVisibleColumns.map(col => (
-                          <TableCell key={col.key} className="text-xs">
-                            <span className="truncate max-w-[150px] block">
-                              {user[col.key as keyof typeof user] !== undefined ? String(user[col.key as keyof typeof user]) : ''}
-                            </span>
-                          </TableCell>
-                        ))}
-                        {isColumnVisible('actions') && <TableCell>
-                          <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <RequirePermission permission="user.show">
-                              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showUser(apiName)} title={t('common.show')}>
-                                <Eye className="w-3 h-3" />
-                              </Button>
-                            </RequirePermission>
-                            <RequirePermission permission="user.enable">
-                              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(apiName)} title={t('common.edit')}>
-                                <PenLine className="w-3 h-3 text-blue-400" />
-                              </Button>
-                            </RequirePermission>
-                            <RequirePermission permission="user.enable">
-                              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => toggleUser(apiName, 'enable')} title={t('users.enableUser')}>
-                                <UserCheck className="w-3 h-3 text-green-400" />
-                              </Button>
-                            </RequirePermission>
-                            <RequirePermission permission="user.disable">
-                              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => toggleUser(apiName, 'disable')} title={t('users.disableUser')}>
-                                <UserX className="w-3 h-3 text-amber-400" />
-                              </Button>
-                            </RequirePermission>
-                            <RequirePermission permission="user.delete">
-                              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => deleteUser(apiName)} title={t('common.delete')}>
-                                <Trash2 className="w-3 h-3 text-red-400" />
-                              </Button>
-                            </RequirePermission>
-                          </div>
-                        </TableCell>}
+                        {visibleColumns.map(col => {
+                          // Render each visible column cell in the configured order
+                          if (col.key === '#') {
+                            return <TableCell key={col.key} className="text-xs text-muted-foreground">{i + 1}</TableCell>;
+                          }
+                          if (col.key === 'actions') {
+                            return (
+                              <TableCell key={col.key}>
+                                {/* On desktop: show on hover; on mobile (touch): always visible. */}
+                                <div className="flex gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                  <RequirePermission permission="user.show">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showUser(apiName)} title={t('common.show')}>
+                                      <Eye className="w-3 h-3" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="user.enable">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(apiName)} title={t('common.edit')}>
+                                      <PenLine className="w-3 h-3 text-blue-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="user.enable">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => toggleUser(apiName, 'enable')} title={t('users.enableUser')}>
+                                      <UserCheck className="w-3 h-3 text-green-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="user.disable">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => toggleUser(apiName, 'disable')} title={t('users.disableUser')}>
+                                      <UserX className="w-3 h-3 text-amber-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="user.delete">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => deleteUser(apiName)} title={t('common.delete')}>
+                                      <Trash2 className="w-3 h-3 text-red-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                </div>
+                              </TableCell>
+                            );
+                          }
+                          // Built-in columns
+                          if (col.key === 'sAMAccountName') {
+                            return (
+                              <TableCell key={col.key}>
+                                <div className="flex items-center gap-2">
+                                  <UserIcon className="w-4 h-4 text-blue-400 flex-shrink-0" />
+                                  <span className="font-medium">{displayName}</span>
+                                  {disabled && <Badge variant="outline" className="text-[10px] text-red-400 border-red-400/30">{t('common.disabled')}</Badge>}
+                                </div>
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'sn') {
+                            return <TableCell key={col.key} className="text-sm whitespace-nowrap">{String(user.sn || user.surname || '')}</TableCell>;
+                          }
+                          if (col.key === 'givenName') {
+                            return <TableCell key={col.key} className="text-sm whitespace-nowrap">{String(user.givenName || '')}</TableCell>;
+                          }
+                          if (col.key === 'mail') {
+                            return (
+                              <TableCell key={col.key} className="text-sm">
+                                {user.mail ? (
+                                  <span className="flex items-center gap-1">
+                                    <Mail className="w-3 h-3 text-muted-foreground flex-shrink-0" />
+                                    <span className="truncate">{user.mail}</span>
+                                  </span>
+                                ) : ''}
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'whenChanged') {
+                            return <TableCell key={col.key} className="text-xs font-mono text-muted-foreground whitespace-nowrap">{String(user.whenChanged || '')}</TableCell>;
+                          }
+                          if (col.key === 'userAccountControl') {
+                            return (
+                              <TableCell key={col.key}>
+                                {user.userAccountControl ? (
+                                  <Badge variant={disabled ? 'destructive' : 'default'} className="text-[10px]">
+                                    {disabled ? t('common.disabled') : t('common.active')}
+                                  </Badge>
+                                ) : ''}
+                              </TableCell>
+                            );
+                          }
+                          // Generic extra column
+                          const value = user[col.key as keyof typeof user];
+                          return (
+                            <TableCell key={col.key} className="text-xs">
+                              <span className="truncate max-w-[150px] block">
+                                {value !== undefined ? String(value) : ''}
+                              </span>
+                            </TableCell>
+                          );
+                        })}
                       </TableRow>
                     );
                   })
@@ -782,14 +1034,15 @@ export default function UsersPage() {
             </div>
           </ScrollArea>
         </Card>
+        )}
 
-        {/* User Details Dialog */}
+        {/* User Details Dialog (Show) */}
         <Dialog open={detailsDialogOpen} onOpenChange={setDetailsDialogOpen}>
-          <DialogContent className="max-w-3xl max-h-[85vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-3xl max-h-[85vh]">
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <UserIcon className="w-4 h-4 text-blue-400" />
-                {userDetails?.cn || userDetails?.displayName || userDetails?.sAMAccountName || selectedUser}
+              <DialogTitle className="flex items-center gap-2 text-sm md:text-base">
+                <UserIcon className="w-4 h-4 text-blue-400 flex-shrink-0" />
+                <span className="truncate">{userDetails?.cn || userDetails?.displayName || userDetails?.sAMAccountName || selectedUser}</span>
               </DialogTitle>
               <DialogDescription className="sr-only">{selectedUser}</DialogDescription>
             </DialogHeader>
@@ -812,38 +1065,77 @@ export default function UsersPage() {
 
         {/* Edit User Dialog */}
         <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-          <DialogContent className="max-w-xl max-h-[85vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-xl max-h-[85vh]">
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <PenLine className="w-4 h-4 text-blue-400" />
-                {t('users.editUser')}: {editUsername}
+              <DialogTitle className="flex items-center gap-2 text-sm md:text-base">
+                <PenLine className="w-4 h-4 text-blue-400 flex-shrink-0" />
+                <span className="truncate">{editUsername}</span>
               </DialogTitle>
               <DialogDescription className="sr-only">{t('users.editUser')}: {editUsername}</DialogDescription>
             </DialogHeader>
             <ScrollArea className="max-h-[70vh]">
-              <Tabs defaultValue="password" className="w-full">
-                <TabsList className="flex w-full flex-wrap h-auto gap-1 p-1">
-                  <TabsTrigger value="password" className="text-xs flex-1 min-w-[120px]">
-                    <KeyRound className="w-3.5 h-3.5 mr-1.5" />
-                    {t('users.setPassword')}
+              <Tabs value={editActiveTab} onValueChange={setEditActiveTab} className="w-full">
+                {/* Tabs layout:
+                    - ⟳ landscape mobile: HORIZONTAL icon-only row (saves space,
+                      text would overflow in narrow rotated viewport).
+                      Active tab's text label is shown centered below the icons.
+                    - Normal mobile portrait: VERTICAL list, icon + label
+                    - Desktop: VERTICAL list, icon + label */}
+                <TabsList className={`${isLandscapeMobile ? 'flex flex-row justify-around' : 'flex flex-col'} w-full h-auto gap-0.5 p-0 bg-transparent`}>
+                  <TabsTrigger
+                    value="password"
+                    className={`${isLandscapeMobile ? 'flex-col gap-0.5 px-1' : 'w-full justify-start'} text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap`}
+                    title={t('users.setPassword')}
+                  >
+                    <KeyRound className="w-4 h-4 flex-shrink-0" />
+                    {!isLandscapeMobile && <span className="truncate ml-2">{t('users.setPassword')}</span>}
                   </TabsTrigger>
-                  <TabsTrigger value="expiry" className="text-xs flex-1 min-w-[120px]">
-                    <CalendarClock className="w-3.5 h-3.5 mr-1.5" />
-                    {t('users.setExpiry')}
+                  <TabsTrigger
+                    value="expiry"
+                    className={`${isLandscapeMobile ? 'flex-col gap-0.5 px-1' : 'w-full justify-start'} text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap`}
+                    title={t('users.setExpiry')}
+                  >
+                    <CalendarClock className="w-4 h-4 flex-shrink-0" />
+                    {!isLandscapeMobile && <span className="truncate ml-2">{t('users.setExpiry')}</span>}
                   </TabsTrigger>
-                  <TabsTrigger value="rename" className="text-xs flex-1 min-w-[120px]">
-                    <FilePenLine className="w-3.5 h-3.5 mr-1.5" />
-                    {t('users.renameUser')}
+                  <TabsTrigger
+                    value="rename"
+                    className={`${isLandscapeMobile ? 'flex-col gap-0.5 px-1' : 'w-full justify-start'} text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap`}
+                    title={t('users.renameUser')}
+                  >
+                    <FilePenLine className="w-4 h-4 flex-shrink-0" />
+                    {!isLandscapeMobile && <span className="truncate ml-2">{t('users.renameUser')}</span>}
                   </TabsTrigger>
-                  <TabsTrigger value="move" className="text-xs flex-1 min-w-[120px]">
-                    <FolderInput className="w-3.5 h-3.5 mr-1.5" />
-                    {t('users.moveUser')}
+                  <TabsTrigger
+                    value="move"
+                    className={`${isLandscapeMobile ? 'flex-col gap-0.5 px-1' : 'w-full justify-start'} text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap`}
+                    title={t('users.moveUser')}
+                  >
+                    <FolderInput className="w-4 h-4 flex-shrink-0" />
+                    {!isLandscapeMobile && <span className="truncate ml-2">{t('users.moveUser')}</span>}
                   </TabsTrigger>
-                  <TabsTrigger value="sensitive" className="text-xs flex-1 min-w-[120px]">
-                    <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />
-                    {t('users.sensitiveFlag')}
+                  <TabsTrigger
+                    value="sensitive"
+                    className={`${isLandscapeMobile ? 'flex-col gap-0.5 px-1' : 'w-full justify-start'} text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap`}
+                    title={t('users.sensitiveFlag')}
+                  >
+                    <ShieldCheck className="w-4 h-4 flex-shrink-0" />
+                    {!isLandscapeMobile && <span className="truncate ml-2">{t('users.sensitiveFlag')}</span>}
                   </TabsTrigger>
                 </TabsList>
+
+                {/* In ⟳ landscape mode, show the active tab's text label
+                    centered below the icon row — so the user knows what
+                    they selected (icons only can be ambiguous). */}
+                {isLandscapeMobile && (
+                  <div className="text-center text-sm font-medium py-2 border-b">
+                    {editActiveTab === 'password' && t('users.setPassword')}
+                    {editActiveTab === 'expiry' && t('users.setExpiry')}
+                    {editActiveTab === 'rename' && t('users.renameUser')}
+                    {editActiveTab === 'move' && t('users.moveUser')}
+                    {editActiveTab === 'sensitive' && t('users.sensitiveFlag')}
+                  </div>
+                )}
 
                 {/* Set Password Tab */}
                 <TabsContent value="password" className="space-y-3 mt-3">

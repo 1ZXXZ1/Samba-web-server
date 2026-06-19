@@ -69,6 +69,8 @@
     "locked": "Locked",
     "yes": "Yes",
     "no": "No",
+    "move": "Move",
+    "rename": "Rename",
     "clear": "Clear"
   },
   "users": {
@@ -236,6 +238,7 @@
     "title": "Contact Management",
     "createContact": "Create Contact",
     "contactname": "Contact Name",
+    "search": "Search",
     "searchContacts": "Search Contacts",
     "failedLoad": "Failed to load contacts",
     "name": "Name",

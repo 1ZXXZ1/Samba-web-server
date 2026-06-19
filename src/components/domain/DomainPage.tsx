@@ -20,6 +20,8 @@ import ColumnCustomizer, { useColumnConfig, type ColumnDef } from '@/components/
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Separator } from '@/components/ui/separator';
 import { toast } from 'sonner';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 // FSMO role display configuration
 const FSMO_ROLE_CONFIG: Record<string, { label: string; labelRu: string; icon: React.ElementType; color: string }> = {
@@ -676,6 +678,9 @@ function processTrustArray(items: Record<string, unknown>[]): Record<string, unk
 
 export default function DomainPage() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
 
   const defaultSections: ColumnDef[] = useMemo(() => [
     { key: 'domain-info', label: t('domain.domainInfo'), visible: true, removable: false },
@@ -1080,7 +1085,7 @@ export default function DomainPage() {
     const weight = getAttrWeight(key);
     const isLocalized = localName !== key;
     return (
-      <div className="flex items-center gap-1.5 min-w-0 flex-shrink-0">
+      <div className="flex items-center gap-1.5 min-w-0">
         <Badge variant="outline" className={`text-[8px] px-1 py-0 flex-shrink-0 font-mono ${
           weight >= 3 ? 'bg-red-500/15 text-red-400 border-red-500/30' :
           weight >= 2 ? 'bg-amber-500/15 text-amber-400 border-amber-500/30' :
@@ -1089,7 +1094,7 @@ export default function DomainPage() {
         }`}>
           {weight >= 3 ? 'Крит.' : weight >= 2 ? 'Важн.' : weight >= 1 ? 'Обычн.' : 'Редк.'}
         </Badge>
-        <span className="font-mono text-xs whitespace-nowrap" title={isLocalized ? `${key} → ${localName}` : key}>
+        <span className="font-mono text-xs truncate" title={isLocalized ? `${key} → ${localName}` : key}>
           {isLocalized ? localName : key}
         </span>
       </div>
@@ -1122,16 +1127,16 @@ export default function DomainPage() {
           ) : !data ? (
             <p className="text-sm text-muted-foreground py-2">{t('common.noData')}</p>
           ) : (
-            <ScrollArea className="max-h-80">
+            <ScrollArea className="max-h-[60vh]">
               <div className="space-y-1">
                 {Object.entries(data).map(([key, value]) => {
                   if (key === 'status' || key === 'message' || key === 'output') return null;
                   return (
-                    <div key={key} className="flex items-start gap-x-3 py-1 border-b border-border/50">
-                      <div className="flex-shrink-0 min-w-[160px] max-w-[240px]">
+                    <div key={key} className="flex flex-col sm:flex-row sm:items-start gap-x-3 gap-y-0.5 py-1 border-b border-border/50">
+                      <div className="flex-shrink-0 sm:min-w-[140px] sm:max-w-[200px] text-xs text-muted-foreground">
                         {renderAttrKey(key)}
                       </div>
-                      <span className="text-sm font-medium break-all flex-1 min-w-0">
+                      <span className="text-sm font-medium break-words flex-1 min-w-0 overflow-hidden">
                         {safeRenderValue(value)}
                       </span>
                     </div>
@@ -1186,11 +1191,11 @@ export default function DomainPage() {
                 const weight = getAttrWeight(key);
 
                 return (
-                  <div key={key} className="flex items-center gap-2 p-2 rounded-lg border border-border/50 hover:bg-accent/50 transition-colors">
-                    <div className={`p-1.5 rounded-md bg-muted ${roleColor} flex-shrink-0`}>
+                  <div key={key} className="flex items-start gap-2 p-2 rounded-lg border border-border/50 hover:bg-accent/50 transition-colors">
+                    <div className={`p-1.5 rounded-md bg-muted ${roleColor} flex-shrink-0 mt-0.5`}>
                       <RoleIcon className="w-4 h-4" />
                     </div>
-                    <Badge variant="outline" className={`text-[8px] px-1 py-0 flex-shrink-0 font-mono ${
+                    <Badge variant="outline" className={`text-[8px] px-1 py-0 flex-shrink-0 font-mono mt-0.5 ${
                       weight >= 3 ? 'bg-red-500/15 text-red-400 border-red-500/30' :
                       weight >= 2 ? 'bg-amber-500/15 text-amber-400 border-amber-500/30' :
                       weight >= 1 ? 'bg-blue-500/15 text-blue-400 border-blue-500/30' :
@@ -1198,10 +1203,12 @@ export default function DomainPage() {
                     }`}>
                       {weight >= 3 ? 'Крит.' : weight >= 2 ? 'Важн.' : weight >= 1 ? 'Обычн.' : 'Редк.'}
                     </Badge>
-                    <span className="text-xs font-medium whitespace-nowrap flex-shrink-0">{roleLabel}</span>
-                    <span className="text-xs text-muted-foreground font-mono break-all flex-1 min-w-0" title={ownerDn}>
-                      {shortName}
-                    </span>
+                    <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                      <span className="text-xs font-medium">{roleLabel}</span>
+                      <div className="text-[10px] text-muted-foreground font-mono break-all leading-tight" title={ownerDn}>
+                        {ownerDn}
+                      </div>
+                    </div>
                   </div>
                 );
               })}
@@ -1253,18 +1260,18 @@ export default function DomainPage() {
                   const isMultiLine = strVal.includes('\n');
                   return (
                     <div key={key} className="text-sm py-1 border-b border-border/50">
-                      <div className="font-medium text-xs mb-1 flex items-center gap-1.5">
-                        <Network className="w-3 h-3 text-cyan-500" />
-                        {key}
+                      <div className="font-medium text-xs mb-1 flex items-center gap-1.5 min-w-0">
+                        <Network className="w-3 h-3 text-cyan-500 flex-shrink-0" />
+                        <span className="truncate">{key}</span>
                       </div>
                       {isMultiLine ? (
                         <div className="pl-5 space-y-0.5">
                           {strVal.split('\n').map((line, idx) => (
-                            <div key={idx} className="text-xs text-muted-foreground">{line}</div>
+                            <div key={idx} className="text-xs text-muted-foreground break-words">{line}</div>
                           ))}
                         </div>
                       ) : (
-                        <span className="pl-5 text-xs text-muted-foreground">{safeRenderValue(value)}</span>
+                        <div className="pl-5 text-xs text-muted-foreground break-words overflow-hidden">{safeRenderValue(value)}</div>
                       )}
                     </div>
                   );
@@ -1284,8 +1291,8 @@ export default function DomainPage() {
     <RequirePermission permission="domain.info">
       <div className="space-y-4">
         {/* IP Address Input */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 md:gap-2 flex-wrap">
+          <div className="flex items-center gap-1 md:gap-2">
             <Label className="text-xs whitespace-nowrap">{t('domain.ipAddress')}:</Label>
             <Input
               value={ipAddress}
@@ -1299,14 +1306,15 @@ export default function DomainPage() {
             columns={sectionConfig}
             onColumnsChange={setSectionConfig}
           />
-          <Button variant="outline" size="sm" onClick={() => loadAllData()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1 ${loading ? 'animate-spin' : ''}`} />
-            {t('common.refresh')}
+          <Button variant="outline" size="sm" className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm" onClick={() => loadAllData()} disabled={loading}>
+            <RefreshCw className={`w-3.5 h-3.5 md:w-4 md:h-4 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
         </div>
 
-        {/* Domain Info Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 overflow-hidden">
+        {/* Domain Info Cards — single column on mobile, two columns on lg+
+            with more space for content. */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Domain Info */}
           {isSectionVisible('domain-info') && renderKeyValueCard(t('domain.domainInfo'), Globe, domainInfo, 'text-emerald-500', 'domain-info')}
 
@@ -1325,7 +1333,7 @@ export default function DomainPage() {
 
         {/* Detail Dialog with AttributeViewer for full attribute customization */}
         <Dialog open={detailDialogOpen} onOpenChange={setDetailDialogOpen}>
-          <DialogContent className="max-w-2xl max-h-[85vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{detailTitle}</DialogTitle>
               <DialogDescription className="sr-only">{detailTitle}</DialogDescription>

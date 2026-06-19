@@ -25,11 +25,16 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { toast } from 'sonner';
-import ColumnCustomizer, { useColumnConfig, type ColumnDef } from '@/components/shared/ColumnCustomizer';
+import ColumnCustomizer, { useColumnConfig, extractAllKeys, type ColumnDef } from '@/components/shared/ColumnCustomizer';
 import { ResizeHandle } from '@/components/shared/ResizableTable';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 export default function DNSPage() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
   const [dnsServer, setDnsServer] = useState<string>('127.0.0.1');
   const [zones, setZones] = useState<DNSZoneInfo[]>([]);
   const [records, setRecords] = useState<DNSRecordInfo[]>([]);
@@ -53,12 +58,10 @@ export default function DNSPage() {
     { key: 'ttl', label: t('dns.ttl'), visible: true },
     { key: 'actions', label: '', visible: true, removable: false },
   ];
-  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('dns', defaultColumns);
+  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, visibleColumns, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('dns', defaultColumns);
 
   const recordDataKeys = useMemo(() => {
-    const keySet = new Set<string>();
-    records.forEach(r => Object.keys(r).forEach(k => keySet.add(k)));
-    return [...keySet].sort();
+    return extractAllKeys(records as unknown as Record<string, unknown>[]);
   }, [records]);
 
   const visibleColCount = useMemo(() => colConfig.filter(c => c.visible).length, [colConfig]);
@@ -89,19 +92,43 @@ export default function DNSPage() {
 
       if (outputText) {
         const parsed = parseDnsZones(outputText);
-        setZones(parsed);
+        if (parsed.length > 0) {
+          setZones(parsed);
+        } else {
+          // Fallback: parse as simple line-separated zone names
+          const lines = outputText.split('\n').map((l: string) => l.trim()).filter((l: string) => l && !l.includes(':') && !l.startsWith('N zone') && !l.startsWith('0 '));
+          if (lines.length > 0) {
+            setZones(lines.map((name: string) => ({ name })));
+          } else {
+            setZones([]);
+          }
+        }
       } else if (Array.isArray(data)) {
-        setZones(data.map((z: Record<string, string>) => ({
-          name: z.name || z.zone || z.pszZoneName || String(Object.values(z)[0]),
-          ...z,
-        })));
+        setZones(data.map((z: Record<string, string> | string) => {
+          if (typeof z === 'string') return { name: z };
+          return {
+            name: z.name || z.zone || z.pszZoneName || String(Object.values(z)[0]),
+            ...z,
+          };
+        }));
       } else if (data?.data && Array.isArray(data.data)) {
-        setZones(data.data.map((z: Record<string, string>) => ({
-          name: z.name || z.zone || z.pszZoneName || String(Object.values(z)[0]),
-          ...z,
-        })));
+        setZones(data.data.map((z: Record<string, string> | string) => {
+          if (typeof z === 'string') return { name: z };
+          return {
+            name: z.name || z.zone || z.pszZoneName || String(Object.values(z)[0]),
+            ...z,
+          };
+        }));
       } else if (data?.zones && Array.isArray(data.zones)) {
-        setZones(data.zones.map((z: string) => ({ name: z })));
+        setZones(data.zones.map((z: string | Record<string, string>) => {
+          if (typeof z === 'string') return { name: z };
+          return { name: z.name || z.zone || z.pszZoneName || String(Object.values(z)[0]), ...z };
+        }));
+      } else if (data?.result && Array.isArray(data.result)) {
+        setZones(data.result.map((z: string | Record<string, string>) => {
+          if (typeof z === 'string') return { name: z };
+          return { name: z.name || z.zone || z.pszZoneName || String(Object.values(z)[0]), ...z };
+        }));
       } else {
         setZones([]);
       }
@@ -262,11 +289,11 @@ export default function DNSPage() {
   return (
     <RequirePermission permission="dns.zonelist">
       <div className="space-y-4">
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1 md:gap-2 flex-wrap">
           <RequirePermission permission="dns.zonecreate">
-            <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={() => setCreateZoneOpen(true)}>
-              <Plus className="w-4 h-4 mr-1" />
-              {t('dns.createZone')}
+            <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm" onClick={() => setCreateZoneOpen(true)}>
+              <Plus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+              <span className="hidden sm:inline">{t('dns.createZone')}</span>
             </Button>
           </RequirePermission>
           <div className="flex-1" />
@@ -276,9 +303,9 @@ export default function DNSPage() {
             onColumnsChange={setColConfig}
             dataKeys={recordDataKeys}
           />
-          <Button variant="outline" size="sm" onClick={() => { loadZones(); loadServerInfo(); }} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1 ${loading ? 'animate-spin' : ''}`} />
-            {t('common.refresh')}
+          <Button variant="outline" size="sm" onClick={() => { loadZones(); loadServerInfo(); }} disabled={loading} className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+            <RefreshCw className={`w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
         </div>
 
@@ -331,7 +358,7 @@ export default function DNSPage() {
                                 <span className="text-[10px] text-muted-foreground">{zone.zoneType.replace('DNS_ZONE_TYPE_', '')}</span>
                               )}
                             </div>
-                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
                               <RequirePermission permission="dns.zonedelete">
                                 <Button
                                   variant="ghost"
@@ -361,9 +388,9 @@ export default function DNSPage() {
                       {selectedZone && <Badge variant="outline" className="text-xs">{selectedZone}</Badge>}
                     </CardTitle>
                     <RequirePermission permission="dns.recordcreate">
-                      <Button size="sm" variant="outline" onClick={() => setCreateRecordOpen(true)} disabled={!selectedZone}>
-                        <FilePlus className="w-4 h-4 mr-1" />
-                        {t('dns.createRecord')}
+                      <Button size="sm" variant="outline" onClick={() => setCreateRecordOpen(true)} disabled={!selectedZone} className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+                        <FilePlus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+                        <span className="hidden sm:inline">{t('dns.createRecord')}</span>
                       </Button>
                     </RequirePermission>
                   </div>
@@ -377,7 +404,7 @@ export default function DNSPage() {
                           <Info className="w-3 h-3" />
                           {t('dns.zoneDetails')}
                         </h4>
-                        <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
                           {Object.entries(zoneDetail).map(([key, value]) => {
                             if (key === 'status' || key === 'message' || key.startsWith('psz') || 
                                 key.startsWith('dw') || key.startsWith('aip') || key.startsWith('f') ||
@@ -395,90 +422,152 @@ export default function DNSPage() {
                       </div>
                     )}
 
-                    {records.length === 0 ? (
-                      <p className="text-sm text-muted-foreground text-center py-8">
-                        {selectedZone ? t('dns.noRecords') : t('dns.selectZone')}
-                      </p>
-                    ) : (
-                      <div className="overflow-x-auto">
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              {isColumnVisible('name') && <TableHead style={{ width: getColumnWidth('name') || undefined }} className="relative">
-                                {t('dns.recordName')}
-                                <ResizeHandle onResize={(d) => setColumnWidth('name', (getColumnWidth('name') || 150) + d)} />
-                              </TableHead>}
-                              {isColumnVisible('type') && <TableHead style={{ width: getColumnWidth('type') || undefined }} className="relative">
-                                {t('dns.recordType')}
-                                <ResizeHandle onResize={(d) => setColumnWidth('type', (getColumnWidth('type') || 80) + d)} />
-                              </TableHead>}
-                              {isColumnVisible('data') && <TableHead style={{ width: getColumnWidth('data') || undefined }} className="relative">
-                                {t('dns.recordData')}
-                                <ResizeHandle onResize={(d) => setColumnWidth('data', (getColumnWidth('data') || 150) + d)} />
-                              </TableHead>}
-                              {isColumnVisible('ttl') && <TableHead style={{ width: getColumnWidth('ttl') || undefined }} className="relative">
-                                {t('dns.ttl')}
-                                <ResizeHandle onResize={(d) => setColumnWidth('ttl', (getColumnWidth('ttl') || 80) + d)} />
-                              </TableHead>}
-                              {extraVisibleColumns.map(col => (
-                                <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined }} className="text-xs font-mono relative">
-                                  {col.label}
-                                  <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
-                                </TableHead>
-                              ))}
-                              {isColumnVisible('actions') && <TableHead className="w-16"></TableHead>}
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {records.map((rec, i) => (
-                              <TableRow key={i} className="group">
-                                {isColumnVisible('name') && (
-                                  <TableCell className="text-sm font-mono">{rec.name}</TableCell>
-                                )}
-                                {isColumnVisible('type') && (
-                                  <TableCell>
-                                    <Badge variant="outline" className="text-xs font-mono">{rec.type}</Badge>
-                                  </TableCell>
-                                )}
-                                {isColumnVisible('data') && (
-                                  <TableCell className="text-sm font-mono max-w-xs truncate" title={rec.data}>{rec.data}</TableCell>
-                                )}
-                                {isColumnVisible('ttl') && (
-                                  <TableCell className="text-xs text-muted-foreground">{rec.ttl || '—'}</TableCell>
-                                )}
-                                {extraVisibleColumns.map(col => (
-                                  <TableCell key={col.key} className="text-xs font-mono">
-                                    {(rec as unknown as Record<string, unknown>)[col.key] != null
-                                      ? String((rec as unknown as Record<string, unknown>)[col.key])
-                                      : '—'}
-                                  </TableCell>
-                                ))}
-                                {isColumnVisible('actions') && (
-                                  <TableCell>
-                                    <RequirePermission permission="dns.recorddelete">
-                                      <Button
-                                        variant="ghost"
-                                        size="icon"
-                                        className="h-6 w-6 opacity-0 group-hover:opacity-100 transition-opacity"
-                                        onClick={() => { setDeleteRecordData(rec); setDeleteRecordOpen(true); }}
-                                      >
-                                        <Trash2 className="w-3 h-3 text-red-400" />
-                                      </Button>
-                                    </RequirePermission>
-                                  </TableCell>
-                                )}
-                              </TableRow>
-                            ))}
-                            {records.length === 0 && (
-                              <TableRow>
-                                <TableCell colSpan={visibleColCount} className="text-center text-muted-foreground py-8">
-                                  {t('dns.noRecords')}
-                                </TableCell>
-                              </TableRow>
-                            )}
-                          </TableBody>
-                        </Table>
+                    {/* Mobile card view for records */}
+                    {isMobile && (
+                      <div className="space-y-2 p-2 max-h-[50vh] overflow-y-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
+                        {loading ? (
+                          <div className="text-center py-8"><Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" /></div>
+                        ) : records.length === 0 ? (
+                          <div className="text-center py-8 text-muted-foreground text-sm">
+                            {selectedZone ? t('dns.noRecords') : t('dns.selectZone')}
+                          </div>
+                        ) : (
+                          records.map((record, i) => {
+                            // Show ALL visible columns from ColumnCustomizer as metadata in the card,
+                            // except actions (handled separately). This includes custom columns
+                            // the user added. name/type/data/ttl are already shown as built-in fields.
+                            const extraCols = visibleColumns.filter(c =>
+                              c.key !== 'actions' &&
+                              c.key !== 'name' && c.key !== 'type' &&
+                              c.key !== 'data' && c.key !== 'ttl' // already shown as built-in fields
+                            );
+                            return (
+                            <Card key={`m-${record.name}-${record.type}-${i}`} className="p-3">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-medium text-sm truncate">{record.name}</span>
+                                    <Badge variant="outline" className="text-[10px] flex-shrink-0">{record.type}</Badge>
+                                  </div>
+                                  <div className="text-xs text-muted-foreground truncate mt-0.5 font-mono">{record.data}</div>
+                                  {record.ttl && <div className="text-[10px] text-muted-foreground mt-0.5">TTL: {record.ttl}</div>}
+                                  {/* Extra visible columns from ColumnCustomizer.
+                                      Custom columns appear here as "key: value" rows. */}
+                                  {extraCols.length > 0 && (
+                                    <div className="mt-1.5 pt-1.5 border-t border-border/50 space-y-0.5">
+                                      {extraCols.map(col => {
+                                        const val = record[col.key as keyof typeof record];
+                                        if (val === null || val === undefined || val === '') return null;
+                                        const displayVal = Array.isArray(val) ? val.join(', ') : String(val);
+                                        return (
+                                          <div key={col.key} className="flex items-start gap-1 text-[10px]">
+                                            <span className="font-mono text-muted-foreground/70 flex-shrink-0">{col.label}:</span>
+                                            <span className="font-mono text-muted-foreground truncate">{displayVal}</span>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex gap-1 mt-2 pt-2 border-t justify-end">
+                                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setDeleteRecordData(record); setDeleteRecordOpen(true); }} title={t('common.delete')}><Trash2 className="w-4 h-4 text-red-400" /></Button>
+                              </div>
+                            </Card>
+                            );
+                          })
+                        )}
                       </div>
+                    )}
+
+                    {/* Desktop table view */}
+                    {!isMobile && (
+                      records.length === 0 ? (
+                        <p className="text-sm text-muted-foreground text-center py-8">
+                          {selectedZone ? t('dns.noRecords') : t('dns.selectZone')}
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                {visibleColumns.map(col => {
+                                  if (col.key === 'actions') {
+                                    return <TableHead key={col.key} className="w-16"></TableHead>;
+                                  }
+                                  const label = col.removable ? col.label : (
+                                    col.key === 'name' ? t('dns.recordName') :
+                                    col.key === 'type' ? t('dns.recordType') :
+                                    col.key === 'data' ? t('dns.recordData') :
+                                    col.key === 'ttl' ? t('dns.ttl') :
+                                    col.label
+                                  );
+                                  return (
+                                    <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined }} className="text-xs font-mono relative">
+                                      {label}
+                                      <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
+                                    </TableHead>
+                                  );
+                                })}
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {records.map((rec, i) => (
+                                <TableRow key={i} className="group">
+                                  {visibleColumns.map(col => {
+                                    if (col.key === 'actions') {
+                                      return (
+                                        <TableCell key={col.key}>
+                                          <RequirePermission permission="dns.recorddelete">
+                                            <Button
+                                              variant="ghost"
+                                              size="icon"
+                                              className="h-6 w-6 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
+                                              onClick={() => { setDeleteRecordData(rec); setDeleteRecordOpen(true); }}
+                                            >
+                                              <Trash2 className="w-3 h-3 text-red-400" />
+                                            </Button>
+                                          </RequirePermission>
+                                        </TableCell>
+                                      );
+                                    }
+                                    if (col.key === 'name') {
+                                      return <TableCell key={col.key} className="text-sm font-mono">{rec.name}</TableCell>;
+                                    }
+                                    if (col.key === 'type') {
+                                      return (
+                                        <TableCell key={col.key}>
+                                          <Badge variant="outline" className="text-xs font-mono">{rec.type}</Badge>
+                                        </TableCell>
+                                      );
+                                    }
+                                    if (col.key === 'data') {
+                                      return <TableCell key={col.key} className="text-sm font-mono max-w-xs truncate" title={rec.data}>{rec.data}</TableCell>;
+                                    }
+                                    if (col.key === 'ttl') {
+                                      return <TableCell key={col.key} className="text-xs text-muted-foreground">{rec.ttl || '—'}</TableCell>;
+                                    }
+                                    // Generic extra column
+                                    const value = (rec as unknown as Record<string, unknown>)[col.key];
+                                    return (
+                                      <TableCell key={col.key} className="text-xs font-mono">
+                                        {value != null ? String(value) : '—'}
+                                      </TableCell>
+                                    );
+                                  })}
+                                </TableRow>
+                              ))}
+                              {records.length === 0 && (
+                                <TableRow>
+                                  <TableCell colSpan={visibleColCount} className="text-center text-muted-foreground py-8">
+                                    {t('dns.noRecords')}
+                                  </TableCell>
+                                </TableRow>
+                              )}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      )
                     )}
                   </CardContent>
                 </ScrollArea>
@@ -503,7 +592,7 @@ export default function DNSPage() {
                     {/* Key info cards */}
                     <div className="space-y-4">
                       {/* Server Name & Domain */}
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {serverInfo.serverName && (
                           <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
                             <p className="text-[10px] text-muted-foreground uppercase mb-1">{t('dns.serverName')}</p>
@@ -568,9 +657,9 @@ export default function DNSPage() {
                                'fReadOnly', 'dwVersion'].includes(key)) return null;
                           if (typeof value === 'object' && value !== null) return null;
                           return (
-                            <div key={key} className="flex justify-between text-xs py-1 border-b border-border/30">
-                              <span className="text-muted-foreground font-mono">{key}</span>
-                              <span className="text-right max-w-[60%] truncate ml-2">{String(value || '—')}</span>
+                            <div key={key} className="flex flex-col sm:flex-row sm:items-start gap-x-2 gap-y-0.5 text-xs py-1 border-b border-border/30">
+                              <span className="text-muted-foreground font-mono truncate flex-shrink-0 sm:max-w-[40%]">{key}</span>
+                              <span className="font-mono break-words min-w-0 flex-1 overflow-hidden">{String(value || '—')}</span>
                             </div>
                           );
                         })}
@@ -585,7 +674,7 @@ export default function DNSPage() {
 
         {/* Create Zone Dialog */}
         <Dialog open={createZoneOpen} onOpenChange={setCreateZoneOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{t('dns.createZone')}</DialogTitle><DialogDescription className="sr-only">{t('dns.createZone')}</DialogDescription></DialogHeader>
             <div className="space-y-3">
               <div className="space-y-1">
@@ -609,7 +698,7 @@ export default function DNSPage() {
 
         {/* Create Record Dialog */}
         <Dialog open={createRecordOpen} onOpenChange={setCreateRecordOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{t('dns.createRecord')}</DialogTitle><DialogDescription className="sr-only">{t('dns.createRecord')}</DialogDescription></DialogHeader>
             <div className="space-y-3">
               <div className="space-y-1">
@@ -638,7 +727,7 @@ export default function DNSPage() {
 
         {/* Delete Zone Dialog */}
         <Dialog open={deleteZoneOpen} onOpenChange={setDeleteZoneOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{t('dns.deleteZone')}</DialogTitle><DialogDescription className="sr-only">{t('dns.deleteZone')}</DialogDescription></DialogHeader>
             <p className="text-sm text-muted-foreground">
               {t('dns.confirmDeleteZone')}: <strong>{selectedZone}</strong>?
@@ -652,7 +741,7 @@ export default function DNSPage() {
 
         {/* Delete Record Dialog */}
         <Dialog open={deleteRecordOpen} onOpenChange={setDeleteRecordOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{t('dns.deleteRecord')}</DialogTitle><DialogDescription className="sr-only">{t('dns.deleteRecord')}</DialogDescription></DialogHeader>
           {deleteRecordData && (
             <>

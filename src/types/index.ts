@@ -1,4 +1,5 @@
 export interface User {
+  id?: number;
   username: string;
   role: string;
   permissions: string[];
@@ -38,6 +39,7 @@ export interface FieldMapping {
   csvColumn: string;
   apiField: string;
   enabled?: boolean; // default true — toggle mapping on/off
+  transform?: 'first_letter_with_dot' | 'uppercase' | 'lowercase' | 'trim'; // value transformation at runtime
 }
 
 export interface ETLRecipe {

@@ -6,9 +6,9 @@ import { RequirePermission } from '@/components/permissions/RequirePermission';
 import api from '@/lib/api';
 import { parseGpoList, extractOutputText, safeToastMessage } from '@/lib/parsers';
 import AttributeViewer from '@/components/shared/AttributeViewer';
-import ColumnCustomizer, { useColumnConfig, type ColumnDef } from '@/components/shared/ColumnCustomizer';
+import ColumnCustomizer, { useColumnConfig, extractAllKeys, type ColumnDef } from '@/components/shared/ColumnCustomizer';
 import { ResizeHandle } from '@/components/shared/ResizableTable';
-import { FileText, Trash2, Eye, Search, RefreshCw, Plus, Loader2, PenLine, Link2, Unlink, Archive, ShieldCheck } from 'lucide-react';
+import { FileText, Trash2, Eye, Search, RefreshCw, Plus, Loader2, PenLine, Link2, Unlink, Archive, ShieldCheck, Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -21,6 +21,8 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import { toast } from 'sonner';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 interface GpoEntry {
   gpo_id: string;
@@ -39,6 +41,12 @@ interface GpoEntry {
 
 export default function GPOPage() {
   const { t } = useTranslation();
+  // useIsMobile checks the SHORT side of the screen, so it returns true
+  // both in narrow portrait AND in forced-landscape rotate mode.
+  const isMobile = useIsMobile();
+  // effectiveLandscape: true when device is in landscape (natural or forced).
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
   const [gpos, setGpos] = useState<GpoEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -66,12 +74,10 @@ export default function GPOPage() {
     { key: 'status', label: t('common.status'), visible: true },
     { key: 'actions', label: t('common.actions'), visible: true, removable: false },
   ];
-  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('gpo', defaultColumns);
+  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, visibleColumns, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('gpo', defaultColumns);
 
   const gpoDataKeys = useMemo(() => {
-    const keySet = new Set<string>();
-    gpos.forEach(g => Object.keys(g).forEach(k => keySet.add(k)));
-    return [...keySet].sort();
+    return extractAllKeys(gpos as unknown as Record<string, unknown>[]);
   }, [gpos]);
 
   /**
@@ -456,16 +462,16 @@ export default function GPOPage() {
     <RequirePermission permission="gpo.list">
       <div className="space-y-4">
         {/* Toolbar */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1 md:gap-2 flex-wrap">
           <RequirePermission permission="gpo.create">
             <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
               <DialogTrigger asChild>
-                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700">
-                  <Plus className="w-4 h-4 mr-1" />
-                  {t('gpo.createGPO')}
+                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+                  <Plus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+                  <span className="hidden sm:inline">{t('gpo.createGPO')}</span>
                 </Button>
               </DialogTrigger>
-              <DialogContent>
+              <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>{t('gpo.createGPO')}</DialogTitle>
                   <DialogDescription className="sr-only">{t('gpo.createGPO')}</DialogDescription>
@@ -488,16 +494,6 @@ export default function GPOPage() {
             </Dialog>
           </RequirePermission>
 
-          <div className="relative flex-1 max-w-xs">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('gpo.searchGPOs')}
-              className="h-8 text-sm pl-8"
-            />
-          </div>
-
           <div className="flex-1" />
 
           <ColumnCustomizer
@@ -507,46 +503,136 @@ export default function GPOPage() {
             dataKeys={gpoDataKeys}
           />
 
-          <Button variant="outline" size="sm" onClick={loadGpos} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1 ${loading ? 'animate-spin' : ''}`} />
-            {t('common.refresh')}
+          <Button variant="outline" size="sm" onClick={loadGpos} disabled={loading} className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+            <RefreshCw className={`w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
         </div>
 
-        {/* GPO table */}
+        {/* Full-width search row - single field, works on all breakpoints.
+            Use type="text" (not "search") to avoid native browser clear
+            button overlapping our custom one. */}
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none z-10" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('gpo.searchGPOs')}
+            className="h-10 md:h-9 text-sm pl-10 pr-10 w-full bg-background"
+            autoComplete="off"
+            type="text"
+            inputMode="search"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 z-10 flex items-center justify-center text-muted-foreground hover:text-foreground rounded"
+              onClick={() => setSearchQuery('')}
+              title="Очистить"
+            >
+              <span className="text-lg leading-none">×</span>
+            </button>
+          )}
+        </div>
+
+        {/* Mobile card view - shown when isMobile (checks short screen side,
+            so it works in rotate mode too, not just narrow viewport).
+            Uses max-height + overflow-y-auto so cards scroll independently
+            of the page - works in both portrait and landscape modes. */}
+        {isMobile && (
+        <div className="space-y-2 max-h-[calc(100vh-12rem)] overflow-y-auto pb-4" style={{ WebkitOverflowScrolling: 'touch' }}>
+          {loading ? (
+            <div className="text-center py-8"><Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" /></div>
+          ) : filteredGpos.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground text-sm">{t('common.noData')}</div>
+          ) : (
+            filteredGpos.map((gpo, i) => {
+              const apiName = gpo.gpo_id || gpo.cn || '';
+              const displayName = gpo.displayname || gpo.displayName || gpo.cn || gpo.gpo_id || '';
+              // Show ALL visible columns from ColumnCustomizer as metadata in the card,
+              // except # and actions (handled separately). This includes custom columns
+              // the user added (e.g. gPCFileSysPath, versionNumber, etc.).
+              const extraCols = visibleColumns.filter(c =>
+                c.key !== '#' && c.key !== 'actions' &&
+                c.key !== 'displayname' && c.key !== 'displayName' &&
+                c.key !== 'cn' && c.key !== 'gpo_id' // already shown as displayName/apiName
+              );
+              return (
+                <Card key={`m-${apiName}-${i}`} className="p-3">
+                  <div className="flex items-start gap-2">
+                    <div className="flex-shrink-0 w-9 h-9 rounded-full bg-purple-500/10 flex items-center justify-center">
+                      <FileText className="w-4 h-4 text-purple-400" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <span className="font-medium text-sm truncate block">{displayName}</span>
+                      {gpo.gpo_id && <div className="text-[10px] font-mono text-muted-foreground truncate mt-0.5">{gpo.gpo_id}</div>}
+                      {gpo.versionNumber !== undefined && gpo.versionNumber !== null && gpo.versionNumber !== '' && <div className="text-xs text-muted-foreground mt-0.5">v{String(gpo.versionNumber)}</div>}
+                      {/* Extra visible columns from ColumnCustomizer.
+                          Custom columns appear here as "key: value" rows. */}
+                      {extraCols.length > 0 && (
+                        <div className="mt-1.5 pt-1.5 border-t border-border/50 space-y-0.5">
+                          {extraCols.map(col => {
+                            const val = gpo[col.key as keyof typeof gpo];
+                            if (val === null || val === undefined || val === '') return null;
+                            const displayVal = Array.isArray(val) ? val.join(', ') : String(val);
+                            return (
+                              <div key={col.key} className="flex items-start gap-1 text-[10px]">
+                                <span className="font-mono text-muted-foreground/70 flex-shrink-0">{col.label}:</span>
+                                <span className="font-mono text-muted-foreground truncate">{displayVal}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex gap-1 mt-2 pt-2 border-t justify-end">
+                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => showGpo(apiName)} title={t('common.show')}><Eye className="w-4 h-4" /></Button>
+                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditDialog(apiName, displayName)} title={t('common.edit')}><PenLine className="w-4 h-4 text-blue-400" /></Button>
+                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => deleteGpo(apiName)} title={t('common.delete')}><Trash2 className="w-4 h-4 text-red-400" /></Button>
+                  </div>
+                </Card>
+              );
+            })
+          )}
+        </div>
+        )}
+
+        {/* Desktop table - shown when NOT mobile (desktop / wide tablet). */}
+        {!isMobile && (
         <Card className="overflow-hidden">
           <div className="overflow-x-auto">
             <ScrollArea className="h-[calc(100vh-14rem)]">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    {isColumnVisible('#') && <TableHead className="w-12 relative">
-                      #
-                      <ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} />
-                    </TableHead>}
-                    {isColumnVisible('displayName') && <TableHead style={{ width: getColumnWidth('displayName') || undefined }} className="relative">
-                      {t('gpo.displayName')}
-                      <ResizeHandle onResize={(d) => setColumnWidth('displayName', (getColumnWidth('displayName') || 150) + d)} />
-                    </TableHead>}
-                    {isColumnVisible('cn') && <TableHead style={{ width: getColumnWidth('cn') || undefined, minWidth: '300px' }} className="relative">
-                      {t('gpo.gpoId')}
-                      <ResizeHandle onResize={(d) => setColumnWidth('cn', (getColumnWidth('cn') || 300) + d)} />
-                    </TableHead>}
-                    {isColumnVisible('versionNumber') && <TableHead style={{ width: getColumnWidth('versionNumber') || undefined }} className="relative">
-                      {t('gpo.version')}
-                      <ResizeHandle onResize={(d) => setColumnWidth('versionNumber', (getColumnWidth('versionNumber') || 96) + d)} />
-                    </TableHead>}
-                    {isColumnVisible('status') && <TableHead style={{ width: getColumnWidth('status') || undefined }} className="relative">
-                      {t('common.status')}
-                      <ResizeHandle onResize={(d) => setColumnWidth('status', (getColumnWidth('status') || 96) + d)} />
-                    </TableHead>}
-                    {extraVisibleColumns.map(col => (
-                      <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined }} className="text-xs font-mono relative">
-                        {col.label}
-                        <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
-                      </TableHead>
-                    ))}
-                    {isColumnVisible('actions') && <TableHead className="w-40">{t('common.actions')}</TableHead>}
+                    {visibleColumns.map(col => {
+                      if (col.key === '#') {
+                        return (
+                          <TableHead key={col.key} className="w-12 relative">
+                            #
+                            <ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} />
+                          </TableHead>
+                        );
+                      }
+                      if (col.key === 'actions') {
+                        return <TableHead key={col.key} className="w-40">{t('common.actions')}</TableHead>;
+                      }
+                      const label = col.removable ? col.label : (
+                        col.key === 'displayName' ? t('gpo.displayName') :
+                        col.key === 'cn' ? t('gpo.gpoId') :
+                        col.key === 'versionNumber' ? t('gpo.version') :
+                        col.key === 'status' ? t('common.status') :
+                        col.label
+                      );
+                      const minWidth = col.key === 'cn' ? '300px' : undefined;
+                      return (
+                        <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined, minWidth }} className="text-xs font-mono relative">
+                          {label}
+                          <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
+                        </TableHead>
+                      );
+                    })}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -565,68 +651,81 @@ export default function GPOPage() {
                   ) : (
                     filteredGpos.map((gpo, i) => (
                       <TableRow key={gpo.gpo_id || i} className="group">
-                        {isColumnVisible('#') && (
-                          <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
-                        )}
-                        {isColumnVisible('displayName') && (
-                          <TableCell>
-                            <div className="flex items-center gap-2">
-                              <FileText className="w-4 h-4 text-amber-400 flex-shrink-0" />
-                              <span className="font-medium truncate max-w-[250px]" title={gpo.displayName || gpo.displayname}>
-                                {gpo.displayName || gpo.displayname || '—'}
-                              </span>
-                            </div>
-                          </TableCell>
-                        )}
-                        {isColumnVisible('cn') && (
-                          <TableCell>
-                            <Badge variant="outline" className="font-mono text-xs whitespace-nowrap" title={gpo.gpo_id || gpo.cn}>
-                              {gpo.gpo_id || gpo.cn || '—'}
-                            </Badge>
-                          </TableCell>
-                        )}
-                        {isColumnVisible('versionNumber') && (
-                          <TableCell>
-                            <span className="text-xs font-mono">{gpo.versionNumber !== undefined && gpo.versionNumber !== null ? String(gpo.versionNumber) : '—'}</span>
-                          </TableCell>
-                        )}
-                        {isColumnVisible('status') && (
-                          <TableCell>
-                            {gpo.status ? (
-                              <Badge variant={gpo.status === 'ok' ? 'default' : 'destructive'} className="text-[10px]">
-                                {gpo.status}
-                              </Badge>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">—</span>
-                            )}
-                          </TableCell>
-                        )}
-                        {extraVisibleColumns.map(col => (
-                          <TableCell key={col.key} className="text-xs font-mono max-w-[200px] truncate">
-                            {gpo[col.key] !== undefined && gpo[col.key] !== null ? String(gpo[col.key]) : '—'}
-                          </TableCell>
-                        ))}
-                        {isColumnVisible('actions') && (
-                          <TableCell>
-                            <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                              <RequirePermission permission="gpo.list">
-                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showGpo(gpo.gpo_id || gpo.cn || '')}>
-                                  <Eye className="w-3 h-3" />
-                                </Button>
-                              </RequirePermission>
-                              <RequirePermission permission="gpo.list">
-                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(gpo.gpo_id || gpo.cn || '', gpo.displayname || gpo.displayName || '')} title={t('common.edit')}>
-                                  <PenLine className="w-3 h-3 text-blue-400" />
-                                </Button>
-                              </RequirePermission>
-                              <RequirePermission permission="gpo.delete">
-                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => deleteGpo(gpo.gpo_id || gpo.cn || '')}>
-                                  <Trash2 className="w-3 h-3 text-red-400" />
-                                </Button>
-                              </RequirePermission>
-                            </div>
-                          </TableCell>
-                        )}
+                        {visibleColumns.map(col => {
+                          if (col.key === '#') {
+                            return <TableCell key={col.key} className="text-xs text-muted-foreground">{i + 1}</TableCell>;
+                          }
+                          if (col.key === 'actions') {
+                            return (
+                              <TableCell key={col.key}>
+                                <div className="flex gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                  <RequirePermission permission="gpo.list">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showGpo(gpo.gpo_id || gpo.cn || '')}>
+                                      <Eye className="w-3 h-3" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="gpo.list">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(gpo.gpo_id || gpo.cn || '', gpo.displayname || gpo.displayName || '')} title={t('common.edit')}>
+                                      <PenLine className="w-3 h-3 text-blue-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="gpo.delete">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => deleteGpo(gpo.gpo_id || gpo.cn || '')}>
+                                      <Trash2 className="w-3 h-3 text-red-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                </div>
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'displayName') {
+                            return (
+                              <TableCell key={col.key}>
+                                <div className="flex items-center gap-2">
+                                  <FileText className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                                  <span className="font-medium truncate max-w-[250px]" title={gpo.displayName || gpo.displayname}>
+                                    {gpo.displayName || gpo.displayname || '—'}
+                                  </span>
+                                </div>
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'cn') {
+                            return (
+                              <TableCell key={col.key}>
+                                <Badge variant="outline" className="font-mono text-xs whitespace-nowrap" title={gpo.gpo_id || gpo.cn}>
+                                  {gpo.gpo_id || gpo.cn || '—'}
+                                </Badge>
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'versionNumber') {
+                            return (
+                              <TableCell key={col.key}>
+                                <span className="text-xs font-mono">{gpo.versionNumber !== undefined && gpo.versionNumber !== null ? String(gpo.versionNumber) : '—'}</span>
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'status') {
+                            return (
+                              <TableCell key={col.key}>
+                                {gpo.status ? (
+                                  <Badge variant={gpo.status === 'ok' ? 'default' : 'destructive'} className="text-[10px]">
+                                    {gpo.status}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                            );
+                          }
+                          // Generic extra column
+                          return (
+                            <TableCell key={col.key} className="text-xs font-mono max-w-[200px] truncate">
+                              {gpo[col.key] !== undefined && gpo[col.key] !== null ? String(gpo[col.key]) : '—'}
+                            </TableCell>
+                          );
+                        })}
                       </TableRow>
                     ))
                   )}
@@ -635,10 +734,11 @@ export default function GPOPage() {
             </ScrollArea>
           </div>
         </Card>
+        )}
 
         {/* GPO Details Dialog - uses AttributeViewer */}
         <Dialog open={detailsDialogOpen} onOpenChange={(open) => { setDetailsDialogOpen(open); if (!open) { setSelectedGpo(null); setGpoDetails(null); } }}>
-          <DialogContent className="max-w-2xl max-h-[85vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-amber-400" />
@@ -669,7 +769,7 @@ export default function GPOPage() {
 
         {/* Edit GPO Dialog */}
         <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-          <DialogContent className="max-w-lg max-h-[85vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <PenLine className="w-4 h-4 text-blue-400" />
@@ -679,11 +779,25 @@ export default function GPOPage() {
             </DialogHeader>
             <ScrollArea className="max-h-[70vh]">
               <Tabs defaultValue="link" className="w-full">
-                <TabsList className="grid w-full grid-cols-4">
-                  <TabsTrigger value="link" className="text-xs">{t('gpo.linkGpo')}</TabsTrigger>
-                  <TabsTrigger value="unlink" className="text-xs">{t('gpo.unlinkGpo')}</TabsTrigger>
-                  <TabsTrigger value="backup" className="text-xs">{t('gpo.backupGpo')}</TabsTrigger>
-                  <TabsTrigger value="inherit" className="text-xs">{t('gpo.inheritance')}</TabsTrigger>
+                {/* Vertical list of options — one per row, icon + label.
+                    Same pattern as UsersPage edit dialog. */}
+                <TabsList className="flex flex-col w-full h-auto gap-0.5 p-0 bg-transparent">
+                  <TabsTrigger value="link" className="w-full justify-start text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap">
+                    <Link2 className="w-3.5 h-3.5 md:w-4 md:h-4 mr-2 flex-shrink-0" />
+                    <span className="truncate">{t('gpo.linkGpo')}</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="unlink" className="w-full justify-start text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap">
+                    <Unlink className="w-3.5 h-3.5 md:w-4 md:h-4 mr-2 flex-shrink-0" />
+                    <span className="truncate">{t('gpo.unlinkGpo')}</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="backup" className="w-full justify-start text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap">
+                    <Download className="w-3.5 h-3.5 md:w-4 md:h-4 mr-2 flex-shrink-0" />
+                    <span className="truncate">{t('gpo.backupGpo')}</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="inherit" className="w-full justify-start text-xs md:text-sm py-2 px-2.5 data-[state=active]:bg-accent data-[state=active]:text-accent-foreground rounded-md whitespace-nowrap">
+                    <ShieldCheck className="w-3.5 h-3.5 md:w-4 md:h-4 mr-2 flex-shrink-0" />
+                    <span className="truncate">{t('gpo.inheritance')}</span>
+                  </TabsTrigger>
                 </TabsList>
 
                 {/* Link Tab */}

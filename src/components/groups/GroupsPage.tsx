@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { RequirePermission } from '@/components/permissions/RequirePermission';
 import api from '@/lib/api';
 import AttributeViewer from '@/components/shared/AttributeViewer';
-import ColumnCustomizer, { useColumnConfig, type ColumnDef } from '@/components/shared/ColumnCustomizer';
+import ColumnCustomizer, { useColumnConfig, extractAllKeys, type ColumnDef } from '@/components/shared/ColumnCustomizer';
 import { ResizeHandle } from '@/components/shared/ResizableTable';
 import { FolderPlus, Trash2, UserPlus, UserMinus, Users, Search, RefreshCw, Loader2, Eye, Shield, PenLine, FolderInput } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 
 import { toast } from 'sonner';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 import { tryDecodeLdapValue, decodeLdapObject, safeToastMessage } from '@/lib/parsers';
 
 interface GroupLdapObject {
@@ -60,6 +62,25 @@ function decodeMemberEntry(m: unknown): string {
 }
 
 /**
+ * Extract a short display name from a DN or member string.
+ * "CN=almaz,OU=Users,DC=almaz,DC=local" → "almaz"
+ * "CN=S-1-5-11,CN=ForeignSecurityPrincipals,DC=almaz,DC=local" → "S-1-5-11"
+ * "almaz" → "almaz" (non-DN strings pass through)
+ *
+ * Note: SIDs are shown as-is (not resolved to well-known names) because
+ * the user wants to see the actual identifier, not a generic label.
+ */
+function shortMemberName(member: string): string {
+  if (!member) return '';
+  // Check if it looks like a DN (starts with CN=, OU=, DC=)
+  if (/^(CN|OU|DC)=/i.test(member)) {
+    const firstPart = member.split(',')[0];
+    return firstPart.replace(/^(CN|OU|DC)=/i, '');
+  }
+  return member;
+}
+
+/**
  * Parse member list from various API response formats.
  * Handles: string array, object array, text output, {members: [...]}, etc.
  */
@@ -92,6 +113,9 @@ function parseMemberList(data: unknown): string[] {
 
 export default function GroupsPage() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
   const [groups, setGroups] = useState<GroupLdapObject[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -120,12 +144,10 @@ export default function GroupsPage() {
     { key: 'description', label: t('common.description'), visible: true },
     { key: 'actions', label: t('common.actions'), visible: true, removable: false },
   ];
-  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('groups', defaultColumns);
+  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, visibleColumns, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('groups', defaultColumns);
 
   const groupDataKeys = useMemo(() => {
-    const keySet = new Set<string>();
-    groups.forEach(g => Object.keys(g).forEach(k => keySet.add(k)));
-    return [...keySet].sort();
+    return extractAllKeys(groups as unknown as Record<string, unknown>[]);
   }, [groups]);
 
   const loadGroups = useCallback(async () => {
@@ -320,17 +342,17 @@ export default function GroupsPage() {
   return (
     <RequirePermission permission="group.list">
       <div className="space-y-4">
-        {/* Toolbar */}
-        <div className="flex items-center gap-2">
+        {/* Toolbar - compact on mobile, full on desktop */}
+        <div className="flex items-center gap-1 md:gap-2 flex-wrap">
           <RequirePermission permission="group.create">
             <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
               <DialogTrigger asChild>
-                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700">
-                  <FolderPlus className="w-4 h-4 mr-1" />
-                  {t('groups.createGroup')}
+                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+                  <FolderPlus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+                  <span className="hidden sm:inline">{t('groups.createGroup')}</span>
                 </Button>
               </DialogTrigger>
-              <DialogContent>
+              <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>{t('groups.createGroup')}</DialogTitle>
                   <DialogDescription className="sr-only">{t('groups.createGroup')}</DialogDescription>
@@ -344,7 +366,7 @@ export default function GroupsPage() {
                     <Label className="text-xs">{t('common.description')}</Label>
                     <Input value={newGroup.description} onChange={(e) => setNewGroup(p => ({ ...p, description: e.target.value }))} className="h-8" />
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label className="text-xs">{t('groups.groupScope')}</Label>
                       <Select value={newGroup.group_scope} onValueChange={(v) => setNewGroup(p => ({ ...p, group_scope: v }))}>
@@ -373,16 +395,6 @@ export default function GroupsPage() {
             </Dialog>
           </RequirePermission>
 
-          <div className="relative flex-1 max-w-xs">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('groups.searchGroups')}
-              className="h-8 text-sm pl-8"
-            />
-          </div>
-
           <div className="flex-1" />
 
           <ColumnCustomizer
@@ -392,38 +404,167 @@ export default function GroupsPage() {
             dataKeys={groupDataKeys}
           />
 
-          <Button variant="outline" size="sm" onClick={loadGroups} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1 ${loading ? 'animate-spin' : ''}`} />
-            {t('common.refresh')}
+          <Button variant="outline" size="sm" onClick={loadGroups} disabled={loading} className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+            <RefreshCw className={`w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
         </div>
 
-        {/* Groups table */}
+        {/* Full-width search row — single field, works on all breakpoints.
+            Use type="text" (not "search") to avoid native browser clear
+            button overlapping our custom one. */}
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none z-10" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('groups.searchGroups')}
+            className="h-10 md:h-9 text-sm pl-10 pr-10 w-full bg-background"
+            autoComplete="off"
+            type="text"
+            inputMode="search"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 z-10 flex items-center justify-center text-muted-foreground hover:text-foreground rounded"
+              onClick={() => setSearchQuery('')}
+              title="Очистить"
+            >
+              <span className="text-lg leading-none">×</span>
+            </button>
+          )}
+        </div>
+
+        {/* Mobile card view — shown when isMobile (checks short screen side,
+            so it works in ⟳ rotate mode too, not just narrow viewport).
+            Uses max-height + overflow-y-auto so cards scroll independently
+            of the page — works in both portrait and ⟳ landscape modes. */}
+        {isMobile && (
+        <div className="space-y-2 max-h-[calc(100vh-12rem)] overflow-y-auto pb-4" style={{ WebkitOverflowScrolling: 'touch' }}>
+          {loading ? (
+            <div className="text-center py-8">
+              <Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" />
+            </div>
+          ) : filteredGroups.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground text-sm">
+              {t('common.noData')}
+            </div>
+          ) : (
+            filteredGroups.map((group, i) => {
+              const apiName = group.sAMAccountName || group.cn || '';
+              const displayName = group.cn || group.sAMAccountName || '';
+              const desc = getGroupDesc(group);
+              const memberCount = Array.isArray(group.member) ? group.member.length : (group.member ? 1 : 0);
+              // Show ALL visible columns from ColumnCustomizer as metadata in the card,
+              // except # and actions (handled separately). This includes custom columns
+              // the user added (e.g. member, whenCreated, etc.).
+              const extraCols = visibleColumns.filter(c =>
+                c.key !== '#' && c.key !== 'actions' &&
+                c.key !== 'cn' && c.key !== 'sAMAccountName' // already shown as displayName
+              );
+              return (
+                <Card key={`m-${apiName}-${i}`} className="p-3">
+                  <div className="flex items-start gap-2">
+                    <div className="flex-shrink-0 w-9 h-9 rounded-full bg-emerald-500/10 flex items-center justify-center">
+                      <Shield className="w-4 h-4 text-emerald-400" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <span className="font-medium text-sm truncate block">{displayName}</span>
+                      {desc && (
+                        <div className="text-xs text-muted-foreground truncate mt-0.5">
+                          {desc}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1 mt-0.5 text-xs text-muted-foreground">
+                        <Users className="w-3 h-3" />
+                        <span>{memberCount} {t('groups.members')}</span>
+                      </div>
+                      {/* Extra visible columns from ColumnCustomizer.
+                          Custom columns appear here as "key: value" rows. */}
+                      {extraCols.length > 0 && (
+                        <div className="mt-1.5 pt-1.5 border-t border-border/50 space-y-0.5">
+                          {extraCols.map(col => {
+                            const val = group[col.key as keyof typeof group];
+                            if (val === null || val === undefined || val === '') return null;
+                            const displayVal = Array.isArray(val) ? val.join(', ') : String(val);
+                            return (
+                              <div key={col.key} className="flex items-start gap-1 text-[10px]">
+                                <span className="font-mono text-muted-foreground/70 flex-shrink-0">{col.label}:</span>
+                                <span className="font-mono text-muted-foreground truncate">{displayVal}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  {/* Action buttons - always visible on mobile (no hover) */}
+                  <div className="flex gap-1 mt-2 pt-2 border-t justify-end">
+                    <RequirePermission permission="group.list">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => showGroupDetails(apiName)} title={t('common.show')}>
+                        <Eye className="w-4 h-4" />
+                      </Button>
+                    </RequirePermission>
+                    <RequirePermission permission="group.listmembers">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditDialog(apiName)} title={t('common.edit')}>
+                        <PenLine className="w-4 h-4 text-blue-400" />
+                      </Button>
+                    </RequirePermission>
+                    <RequirePermission permission="group.listmembers">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => showMembers(apiName)} title={t('groups.members')}>
+                        <Users className="w-4 h-4 text-purple-400" />
+                      </Button>
+                    </RequirePermission>
+                    <RequirePermission permission="group.delete">
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={async () => {
+                        if (!confirm(`${t('groups.confirmDelete')}: ${apiName}?`)) return;
+                        try { await api.delete(`/groups/${encodeURIComponent(apiName)}`); toast.success(`${t('groups.groupDeleted')}: ${apiName}`); loadGroups(); }
+                        catch (err: unknown) { const error = err as { response?: { data?: { detail?: string; message?: string } }; message?: string }; toast.error(safeToastMessage(error?.response?.data?.detail || error?.response?.data?.message || error?.message, t('common.error'))); }
+                      }} title={t('common.delete')}>
+                        <Trash2 className="w-4 h-4 text-red-400" />
+                      </Button>
+                    </RequirePermission>
+                  </div>
+                </Card>
+              );
+            })
+          )}
+        </div>
+        )}
+
+        {/* Desktop table — shown when NOT mobile (desktop / wide tablet). */}
+        {!isMobile && (
         <Card className="overflow-hidden">
           <ScrollArea className="h-[calc(100vh-14rem)]">
             <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
-                  {isColumnVisible('#') && <TableHead className="w-12 relative">
-                    #
-                    <ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} />
-                  </TableHead>}
-                  {isColumnVisible('sAMAccountName') && <TableHead style={{ width: getColumnWidth('sAMAccountName') || undefined }} className="relative">
-                    {t('groups.groupname')}
-                    <ResizeHandle onResize={(d) => setColumnWidth('sAMAccountName', (getColumnWidth('sAMAccountName') || 150) + d)} />
-                  </TableHead>}
-                  {isColumnVisible('description') && <TableHead style={{ width: getColumnWidth('description') || undefined }} className="relative">
-                    {t('common.description')}
-                    <ResizeHandle onResize={(d) => setColumnWidth('description', (getColumnWidth('description') || 150) + d)} />
-                  </TableHead>}
-                  {extraVisibleColumns.map(col => (
-                    <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined }} className="text-xs relative">
-                      {col.label}
-                      <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
-                    </TableHead>
-                  ))}
-                  {isColumnVisible('actions') && <TableHead className="w-40">{t('common.actions')}</TableHead>}
+                  {visibleColumns.map(col => {
+                    if (col.key === '#') {
+                      return (
+                        <TableHead key={col.key} className="w-12 relative">
+                          #
+                          <ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} />
+                        </TableHead>
+                      );
+                    }
+                    if (col.key === 'actions') {
+                      return <TableHead key={col.key} className="w-40">{t('common.actions')}</TableHead>;
+                    }
+                    const label = col.removable ? col.label : (
+                      col.key === 'sAMAccountName' ? t('groups.groupname') :
+                      col.key === 'description' ? t('common.description') :
+                      col.label
+                    );
+                    return (
+                      <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined }} className="text-xs relative">
+                        {label}
+                        <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
+                      </TableHead>
+                    );
+                  })}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -437,57 +578,69 @@ export default function GroupsPage() {
                     const desc = getGroupDesc(group);
                     return (
                       <TableRow key={i} className="group">
-                        {isColumnVisible('#') && <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>}
-                        {isColumnVisible('sAMAccountName') && (
-                          <TableCell>
-                            <div className="flex items-center gap-2">
-                              <Shield className="w-4 h-4 text-blue-400 flex-shrink-0" />
-                              <span className="font-medium truncate max-w-[200px]" title={name}>{name}</span>
-                            </div>
-                          </TableCell>
-                        )}
-                        {isColumnVisible('description') && (
-                          <TableCell className="text-sm text-muted-foreground">
-                            <span className="truncate max-w-[300px] block" title={desc}>{desc}</span>
-                          </TableCell>
-                        )}
-                        {extraVisibleColumns.map(col => (
-                          <TableCell key={col.key} className="text-xs">
-                            <span className="truncate max-w-[150px] block">
-                              {group[col.key] !== undefined ? (Array.isArray(group[col.key]) ? (group[col.key] as unknown[]).join(', ') : String(group[col.key])) : ''}
-                            </span>
-                          </TableCell>
-                        ))}
-                        {isColumnVisible('actions') && (
-                          <TableCell>
-                            <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                              <RequirePermission permission="group.list">
-                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showGroupDetails(name)} title={t('common.show')}>
-                                  <Eye className="w-3 h-3" />
-                                </Button>
-                              </RequirePermission>
-                              <RequirePermission permission="group.listmembers">
-                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(name)} title={t('common.edit')}>
-                                  <PenLine className="w-3 h-3 text-blue-400" />
-                                </Button>
-                              </RequirePermission>
-                              <RequirePermission permission="group.listmembers">
-                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showMembers(name)} title={t('groups.members')}>
-                                  <Users className="w-3 h-3" />
-                                </Button>
-                              </RequirePermission>
-                              <RequirePermission permission="group.delete">
-                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={async () => {
-                                  if (!confirm(`${t('groups.confirmDelete')}: ${name}?`)) return;
-                                  try { await api.delete(`/groups/${encodeURIComponent(name)}`); toast.success(`${t('groups.groupDeleted')}: ${name}`); }
-                                  catch (err: unknown) { const error = err as { response?: { data?: { detail?: string; message?: string } } }; toast.error(safeToastMessage(error?.response?.data?.detail || error?.message, t('common.error'))); }
-                                }}>
-                                  <Trash2 className="w-3 h-3 text-red-400" />
-                                </Button>
-                              </RequirePermission>
-                            </div>
-                          </TableCell>
-                        )}
+                        {visibleColumns.map(col => {
+                          if (col.key === '#') {
+                            return <TableCell key={col.key} className="text-xs text-muted-foreground">{i + 1}</TableCell>;
+                          }
+                          if (col.key === 'actions') {
+                            return (
+                              <TableCell key={col.key}>
+                                <div className="flex gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                  <RequirePermission permission="group.list">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showGroupDetails(name)} title={t('common.show')}>
+                                      <Eye className="w-3 h-3" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="group.listmembers">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(name)} title={t('common.edit')}>
+                                      <PenLine className="w-3 h-3 text-blue-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="group.listmembers">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showMembers(name)} title={t('groups.members')}>
+                                      <Users className="w-3 h-3" />
+                                    </Button>
+                                  </RequirePermission>
+                                  <RequirePermission permission="group.delete">
+                                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={async () => {
+                                      if (!confirm(`${t('groups.confirmDelete')}: ${name}?`)) return;
+                                      try { await api.delete(`/groups/${encodeURIComponent(name)}`); toast.success(`${t('groups.groupDeleted')}: ${name}`); }
+                                      catch (err: unknown) { const error = err as { response?: { data?: { detail?: string; message?: string } } }; toast.error(safeToastMessage(error?.response?.data?.detail || error?.message, t('common.error'))); }
+                                    }}>
+                                      <Trash2 className="w-3 h-3 text-red-400" />
+                                    </Button>
+                                  </RequirePermission>
+                                </div>
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'sAMAccountName') {
+                            return (
+                              <TableCell key={col.key}>
+                                <div className="flex items-center gap-2">
+                                  <Shield className="w-4 h-4 text-blue-400 flex-shrink-0" />
+                                  <span className="font-medium truncate max-w-[200px]" title={name}>{name}</span>
+                                </div>
+                              </TableCell>
+                            );
+                          }
+                          if (col.key === 'description') {
+                            return (
+                              <TableCell key={col.key} className="text-sm text-muted-foreground">
+                                <span className="truncate max-w-[300px] block" title={desc}>{desc}</span>
+                              </TableCell>
+                            );
+                          }
+                          // Generic extra column
+                          const value = group[col.key];
+                          return (
+                            <TableCell key={col.key} className="text-xs">
+                              <span className="truncate max-w-[150px] block">
+                                {value !== undefined ? (Array.isArray(value) ? (value as unknown[]).join(', ') : String(value)) : ''}
+                              </span>
+                            </TableCell>
+                          );
+                        })}
                       </TableRow>
                     );
                   })
@@ -497,10 +650,11 @@ export default function GroupsPage() {
             </div>
           </ScrollArea>
         </Card>
+        )}
 
         {/* Members dialog */}
         <Dialog open={membersDialogOpen} onOpenChange={setMembersDialogOpen}>
-          <DialogContent className="max-w-md">
+          <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <Users className="w-4 h-4" />
@@ -527,22 +681,25 @@ export default function GroupsPage() {
                   {members.length === 0 ? (
                     <p className="text-sm text-muted-foreground text-center py-4">{t('common.noData')}</p>
                   ) : (
-                    members.map((member, i) => (
-                      <div key={i} className="flex items-center justify-between py-1 px-2 rounded hover:bg-accent text-sm">
-                        <span className="truncate">{member}</span>
-                        <RequirePermission permission="group.removemembers">
-                          <Button variant="ghost" size="icon" className="h-6 w-6 flex-shrink-0" onClick={async () => {
-                            try {
-                              await api.delete(`/groups/${encodeURIComponent(selectedGroup || '')}/members`, { data: { members: [member] } });
-                              toast.success(`${member} ${t('groups.memberRemoved')}`);
-                              if (selectedGroup) showMembers(selectedGroup);
-                            } catch { toast.error(safeToastMessage(undefined, t('groups.failedRemoveMember'))); }
-                          }}>
-                            <UserMinus className="w-3 h-3 text-red-400" />
-                          </Button>
-                        </RequirePermission>
-                      </div>
-                    ))
+                    members.map((member, i) => {
+                      const shortName = shortMemberName(member);
+                      return (
+                        <div key={i} className="flex items-center justify-between py-1 px-2 rounded hover:bg-accent text-sm">
+                          <span className="truncate" title={member}>{shortName}</span>
+                          <RequirePermission permission="group.removemembers">
+                            <Button variant="ghost" size="icon" className="h-6 w-6 flex-shrink-0" onClick={async () => {
+                              try {
+                                await api.delete(`/groups/${encodeURIComponent(selectedGroup || '')}/members`, { data: { members: [member] } });
+                                toast.success(`${shortName} ${t('groups.memberRemoved')}`);
+                                if (selectedGroup) showMembers(selectedGroup);
+                              } catch { toast.error(safeToastMessage(undefined, t('groups.failedRemoveMember'))); }
+                            }}>
+                              <UserMinus className="w-3 h-3 text-red-400" />
+                            </Button>
+                          </RequirePermission>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </ScrollArea>
@@ -552,7 +709,7 @@ export default function GroupsPage() {
 
         {/* Group Details dialog */}
         <Dialog open={detailsDialogOpen} onOpenChange={setDetailsDialogOpen}>
-          <DialogContent className="max-w-2xl max-h-[85vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-blue-400" />
@@ -577,7 +734,7 @@ export default function GroupsPage() {
 
         {/* Edit Group Dialog */}
         <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-          <DialogContent className="max-w-lg max-h-[85vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <PenLine className="w-4 h-4 text-blue-400" />
@@ -587,7 +744,7 @@ export default function GroupsPage() {
             </DialogHeader>
             <ScrollArea className="max-h-[70vh]">
               <Tabs defaultValue="members" className="w-full">
-                <TabsList className="grid w-full grid-cols-2">
+                <TabsList className="grid w-full grid-cols-1 md:grid-cols-2">
                   <TabsTrigger value="members">{t('groups.members')}</TabsTrigger>
                   <TabsTrigger value="move">{t('groups.moveGroup')}</TabsTrigger>
                 </TabsList>
@@ -610,9 +767,11 @@ export default function GroupsPage() {
                       {editCurrentMembers.length === 0 ? (
                         <p className="text-sm text-muted-foreground text-center py-4">{t('common.noData')}</p>
                       ) : (
-                        editCurrentMembers.map((member, i) => (
+                        editCurrentMembers.map((member, i) => {
+                          const shortName = shortMemberName(member);
+                          return (
                           <div key={i} className="flex items-center justify-between py-1 px-2 rounded hover:bg-accent text-sm">
-                            <span className="truncate">{member}</span>
+                            <span className="truncate" title={member}>{shortName}</span>
                             <Button
                               variant="ghost"
                               size="icon"
@@ -623,7 +782,8 @@ export default function GroupsPage() {
                               <UserMinus className="w-3 h-3 text-red-400" />
                             </Button>
                           </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   </ScrollArea>

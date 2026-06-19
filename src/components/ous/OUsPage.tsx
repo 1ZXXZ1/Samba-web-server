@@ -7,6 +7,7 @@ import api from '@/lib/api';
 import {
   FolderTree, Trash2, Eye, Search, RefreshCw, Plus, Loader2,
   ChevronRight, ChevronDown, FolderInput, PenLine, Users, Monitor, Shield,
+  Phone, Database,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,8 +20,10 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { safeToastMessage } from '@/lib/parsers';
 import AttributeViewer from '@/components/shared/AttributeViewer';
-import ColumnCustomizer, { useColumnConfig, type ColumnDef } from '@/components/shared/ColumnCustomizer';
+import ColumnCustomizer, { useColumnConfig, extractAllKeys, type ColumnDef } from '@/components/shared/ColumnCustomizer';
 import { ResizeHandle } from '@/components/shared/ResizableTable';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 interface OUTreeNode {
   name: string;
@@ -32,6 +35,9 @@ interface OUTreeNode {
 
 export default function OUsPage() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
   const [ous, setOus] = useState<Record<string, string>[]>([]);
   const [ouTree, setOuTree] = useState<OUTreeNode[]>([]);
   const [loading, setLoading] = useState(false);
@@ -57,12 +63,10 @@ export default function OUsPage() {
     { key: 'description', label: t('common.description'), visible: true },
     { key: 'actions', label: t('common.actions'), visible: true, removable: false },
   ];
-  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('ous', defaultColumns);
+  const { columns: colConfig, setColumns: setColConfig, isColumnVisible, visibleColumns, extraVisibleColumns, getColumnWidth, setColumnWidth } = useColumnConfig('ous', defaultColumns);
 
   const ouDataKeys = useMemo(() => {
-    const keySet = new Set<string>();
-    ous.forEach(o => Object.keys(o).forEach(k => keySet.add(k)));
-    return [...keySet].sort();
+    return extractAllKeys(ous as unknown as Record<string, unknown>[]);
   }, [ous]);
 
   const loadOUs = useCallback(async () => {
@@ -145,64 +149,59 @@ export default function OUsPage() {
     setOuObjects([]);
     setDetailDialogOpen(true);
     try {
-      // Load OU details, stats, and child objects in parallel
-      const [detailsRes, objectsRes] = await Promise.allSettled([
-        api.get(`/ous/${encodeURIComponent(ouName)}`),
-        api.get(`/ous/${encodeURIComponent(ouName)}/objects`),
+      // The API expects the FULL DN (e.g. "OU=almaz,DC=almaz,DC=local"),
+      // not just the OU name. If ouName doesn't look like a DN, convert it.
+      const dn = ouName.includes('=') ? ouName : `OU=${ouName}`;
+      const encodedDn = encodeURIComponent(dn);
+      // Extract the OU name from the DN for /search endpoint
+      const ouShortName = dn.replace(/^OU=/i, '').split(',')[0];
+
+      // The /ous/{dn} endpoint returns HTML (SPA fallback) — NOT JSON.
+      // Use /search?search={name} to get OU details, and /tree for children.
+      // /stats and /tree endpoints DO work with DN.
+      const [searchRes, treeRes] = await Promise.allSettled([
+        api.get(`/ous/search?search=${encodeURIComponent(ouShortName)}&offset=0&limit=100`),
+        api.get(`/ous/${encodedDn}/tree`),
       ]);
 
-      // Also try to get stats (may use DN-based endpoint)
-      const dn = ouName.includes('=') ? ouName : `OU=${ouName}`;
-      api.get(`/ous/${encodeURIComponent(dn)}/stats`).then((statsRes) => {
+      // Stats — uses DN, works
+      api.get(`/ous/${encodedDn}/stats`).then((statsRes) => {
         const sd = statsRes.data;
         setOuStats(sd.data || sd.result || sd);
       }).catch(() => { /* stats may fail */ });
 
-      if (detailsRes.status === 'fulfilled') {
-        const data = detailsRes.value.data;
-        let raw: unknown = data;
-        if (data?.data && typeof data.data === 'object' && !Array.isArray(data.data)) {
-          raw = data.data;
-        } else if (data?.result && typeof data.result === 'object') {
-          raw = data.result;
-        }
-        const outputStr = typeof raw?.output === 'string' ? raw.output : undefined;
-        if (outputStr) {
-          const parsed: Record<string, string> = {};
-          for (const line of outputStr.split('\n')) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            const colonIdx = trimmed.indexOf(':');
-            if (colonIdx > 0) {
-              const key = trimmed.slice(0, colonIdx).trim();
-              const value = trimmed.slice(colonIdx + 1).trim();
-              if (key) parsed[key] = value;
-            }
+      // Build details from search result (find the matching OU by DN)
+      if (searchRes.status === 'fulfilled') {
+        const data = searchRes.value.data;
+        const items = data?.items || data?.data || [];
+        if (Array.isArray(items)) {
+          // Find the OU matching our DN
+          const matched = items.find((item: Record<string, unknown>) =>
+            item.dn === dn || item.distinguishedName === dn
+          ) || items[0];
+          if (matched) {
+            const filtered = Object.fromEntries(
+              Object.entries(matched).filter(([k]) => k !== 'status' && k !== 'message')
+            );
+            setOuDetails(filtered);
           }
-          setOuDetails(parsed);
-        } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-          const filtered = Object.fromEntries(
-            Object.entries(raw as Record<string, unknown>).filter(([k]) => k !== 'status' && k !== 'message')
-          );
-          setOuDetails(filtered);
-        } else {
-          setOuDetails(raw as Record<string, unknown>);
         }
       }
 
-      if (objectsRes.status === 'fulfilled') {
-        const data = objectsRes.value.data;
-        let objList: Record<string, string>[] = [];
-        if (Array.isArray(data?.data)) objList = data.data;
-        else if (Array.isArray(data)) objList = data;
-        else if (data?.objects && Array.isArray(data.objects)) objList = data.objects;
-        else if (data?.items && Array.isArray(data.items)) objList = data.items;
-        else if (data?.output) {
-          const lines = String(data.output).split('\n').filter((l: string) => l.trim());
-          objList = lines.map((line: string) => ({ name: line.trim() }));
+      // Build child objects from tree endpoint
+      if (treeRes.status === 'fulfilled') {
+        const data = treeRes.value.data;
+        const tree = data?.tree || data?.data?.tree;
+        if (tree && tree.children && Array.isArray(tree.children)) {
+          setOuObjects(tree.children.map((child: Record<string, unknown>) => ({
+            name: String(child.name || ''),
+            dn: String(child.dn || ''),
+            type: 'OU',
+            childCount: Number(child.object_count || 0),
+          })));
         }
-        setOuObjects(objList);
       }
+
     } catch (err: unknown) {
       const error = err as { response?: { data?: { detail?: string; message?: string } }; message?: string };
       toast.error(safeToastMessage(error?.response?.data?.detail || error?.response?.data?.message || error?.message, 'Failed to load OU details'));
@@ -294,7 +293,7 @@ export default function OUsPage() {
         <button
           onClick={() => {
             toggleNode(node.name);
-            showOU(node.name);
+            showOU(node.dn || node.name);
           }}
           className={`w-full text-left flex items-center gap-1.5 py-1.5 px-2 rounded-md text-sm transition-colors ${
             isSelected ? 'bg-emerald-500/10 text-emerald-400' : 'hover:bg-accent'
@@ -332,16 +331,16 @@ export default function OUsPage() {
     <RequirePermission permission="ou.list">
       <div className="space-y-4">
         {/* Toolbar */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1 md:gap-2 flex-wrap">
           <RequirePermission permission="ou.create">
             <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
               <DialogTrigger asChild>
-                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700">
-                  <Plus className="w-4 h-4 mr-1" />
-                  {t('ous.createOU')}
+                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+                  <Plus className="w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1" />
+                  <span className="hidden sm:inline">{t('ous.createOU')}</span>
                 </Button>
               </DialogTrigger>
-              <DialogContent>
+              <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>{t('ous.createOU')}</DialogTitle>
                 </DialogHeader>
@@ -362,18 +361,6 @@ export default function OUsPage() {
             </Dialog>
           </RequirePermission>
 
-          <div className="relative flex-1 max-w-xs">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('ous.searchOUs')}
-              className="h-8 text-sm pl-8"
-            />
-          </div>
-
-          <div className="flex-1" />
-
           <ColumnCustomizer
             entityType="ous"
             columns={colConfig}
@@ -381,10 +368,21 @@ export default function OUsPage() {
             dataKeys={ouDataKeys}
           />
 
-          <Button variant="outline" size="sm" onClick={() => { loadOUs(); loadOUTree(); }} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1 ${loading ? 'animate-spin' : ''}`} />
-            {t('common.refresh')}
+          <Button variant="outline" size="sm" onClick={() => { loadOUs(); loadOUTree(); }} disabled={loading} className="h-8 md:h-9 px-2 md:px-3 text-xs md:text-sm">
+            <RefreshCw className={`w-3.5 h-3.5 md:w-4 md:h-4 md:mr-1 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
+        </div>
+
+        {/* Full-width search row */}
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none z-10" />
+          <Input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder={t('ous.searchOUs')} className="h-10 md:h-9 text-sm pl-10 pr-10 w-full bg-background" autoComplete="off" type="text" inputMode="search" />
+          {searchQuery && (
+            <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 z-10 flex items-center justify-center text-muted-foreground hover:text-foreground rounded" onClick={() => setSearchQuery('')} title="Очистить">
+              <span className="text-lg leading-none">×</span>
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -420,32 +418,98 @@ export default function OUsPage() {
             </CardHeader>
             <ScrollArea className="max-h-[calc(100vh-16rem)]">
               <CardContent className="pt-0">
-                {loading ? (
-                  <div className="py-8 text-center"><Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" /></div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <Table>
+                {isMobile && (
+                  <div className="space-y-2 p-2 max-h-[60vh] overflow-y-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
+                    {loading ? (
+                      <div className="text-center py-8"><Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" /></div>
+                    ) : filteredOUs.length === 0 ? (
+                      <div className="text-center py-8 text-muted-foreground text-sm">{t('common.noData')}</div>
+                    ) : (
+                      filteredOUs.map((ou, i) => {
+                        const apiName = ou.dn || ou.ouname || ou.name || ou.cn || String(Object.values(ou)[0] || '');
+                        const displayName = ou.ouname || ou.name || ou.cn || String(Object.values(ou)[0] || '');
+                        const description = ou.description || '';
+                        // Show ALL visible columns from ColumnCustomizer as metadata in the card,
+                        // except # and actions (handled separately). This includes custom columns
+                        // the user added (e.g. distinguishedName, whenCreated, etc.).
+                        const extraCols = visibleColumns.filter(c =>
+                          c.key !== '#' && c.key !== 'actions' &&
+                          c.key !== 'ouname' && c.key !== 'name' &&
+                          c.key !== 'cn' // already shown as displayName
+                        );
+                        return (
+                          <Card key={`m-${apiName}-${i}`} className="p-3">
+                            <div className="flex items-start gap-2">
+                              <div className="flex-shrink-0 w-9 h-9 rounded-full bg-amber-500/10 flex items-center justify-center">
+                                <FolderTree className="w-4 h-4 text-amber-400" />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <span className="font-medium text-sm truncate block">{displayName}</span>
+                                {description && <div className="text-xs text-muted-foreground truncate mt-0.5">{Array.isArray(description) ? description[0] : description}</div>}
+                                {ou.childCount !== undefined && <div className="text-xs text-muted-foreground mt-0.5">{ou.childCount} children</div>}
+                                {/* Extra visible columns from ColumnCustomizer.
+                                    Custom columns appear here as "key: value" rows. */}
+                                {extraCols.length > 0 && (
+                                  <div className="mt-1.5 pt-1.5 border-t border-border/50 space-y-0.5">
+                                    {extraCols.map(col => {
+                                      const val = ou[col.key as keyof typeof ou];
+                                      if (val === null || val === undefined || val === '') return null;
+                                      const displayVal = Array.isArray(val) ? val.join(', ') : String(val);
+                                      return (
+                                        <div key={col.key} className="flex items-start gap-1 text-[10px]">
+                                          <span className="font-mono text-muted-foreground/70 flex-shrink-0">{col.label}:</span>
+                                          <span className="font-mono text-muted-foreground truncate">{displayVal}</span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex gap-1 mt-2 pt-2 border-t justify-end">
+                              <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => showOU(apiName)} title={t('common.show')}><Eye className="w-4 h-4" /></Button>
+                              <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setMoveOUName(apiName); setMoveTarget(''); setMoveDialogOpen(true); }} title={t('common.move')}><FolderInput className="w-4 h-4 text-blue-400" /></Button>
+                              <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setRenameOUName(apiName); setRenameValue(apiName); setRenameDialogOpen(true); }} title={t('common.rename')}><PenLine className="w-4 h-4 text-blue-400" /></Button>
+                              <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => deleteOU(apiName)} title={t('common.delete')}><Trash2 className="w-4 h-4 text-red-400" /></Button>
+                            </div>
+                          </Card>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+                {!isMobile && (
+                  loading ? (
+                    <div className="py-8 text-center"><Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" /></div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <Table>
                       <TableHeader>
                         <TableRow>
-                          {isColumnVisible('#') && <TableHead className="w-12 relative">
-                            #
-                            <ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} />
-                          </TableHead>}
-                          {isColumnVisible('ouname') && <TableHead style={{ width: getColumnWidth('ouname') || undefined }} className="relative">
-                            {t('ous.ouName')}
-                            <ResizeHandle onResize={(d) => setColumnWidth('ouname', (getColumnWidth('ouname') || 150) + d)} />
-                          </TableHead>}
-                          {isColumnVisible('description') && <TableHead style={{ width: getColumnWidth('description') || undefined }} className="relative">
-                            {t('common.description')}
-                            <ResizeHandle onResize={(d) => setColumnWidth('description', (getColumnWidth('description') || 150) + d)} />
-                          </TableHead>}
-                          {extraVisibleColumns.map(col => (
-                            <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined }} className="text-xs relative">
-                              {col.label}
-                              <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
-                            </TableHead>
-                          ))}
-                          {isColumnVisible('actions') && <TableHead className="w-44">{t('common.actions')}</TableHead>}
+                          {visibleColumns.map(col => {
+                            if (col.key === '#') {
+                              return (
+                                <TableHead key={col.key} className="w-12 relative">
+                                  #
+                                  <ResizeHandle onResize={(d) => setColumnWidth('#', (getColumnWidth('#') || 48) + d)} />
+                                </TableHead>
+                              );
+                            }
+                            if (col.key === 'actions') {
+                              return <TableHead key={col.key} className="w-44">{t('common.actions')}</TableHead>;
+                            }
+                            const label = col.removable ? col.label : (
+                              col.key === 'ouname' ? t('ous.ouName') :
+                              col.key === 'description' ? t('common.description') :
+                              col.label
+                            );
+                            return (
+                              <TableHead key={col.key} style={{ width: getColumnWidth(col.key) || undefined }} className="text-xs relative">
+                                {label}
+                                <ResizeHandle onResize={(d) => setColumnWidth(col.key, (getColumnWidth(col.key) || 150) + d)} />
+                              </TableHead>
+                            );
+                          })}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -458,50 +522,65 @@ export default function OUsPage() {
                         ) : (
                           filteredOUs.map((ou, i) => {
                             const name = ou.ouname || ou.name || ou.cn || String(Object.values(ou)[0] || '');
+                            const dn = ou.dn || name; // Use DN for API calls, fall back to name
                             const description = ou.description || '';
                             return (
                               <TableRow key={i} className="group">
-                                {isColumnVisible('#') && <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>}
-                                {isColumnVisible('ouname') && (
-                                  <TableCell>
-                                    <div className="flex items-center gap-2">
-                                      <FolderTree className="w-4 h-4 text-amber-400" />
-                                      <span className="font-medium">{name}</span>
-                                    </div>
-                                  </TableCell>
-                                )}
-                                {isColumnVisible('description') && <TableCell className="text-sm text-muted-foreground max-w-[250px] truncate">{description}</TableCell>}
-                                {extraVisibleColumns.map(col => (
-                                  <TableCell key={col.key} className="text-xs">
-                                    <span className="truncate max-w-[150px] block">
-                                      {ou[col.key] !== undefined ? String(ou[col.key]) : ''}
-                                    </span>
-                                  </TableCell>
-                                ))}
-                                {isColumnVisible('actions') && <TableCell>
-                                  <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                    <RequirePermission permission="ou.list">
-                                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showOU(name)}>
-                                        <Eye className="w-3 h-3" />
-                                      </Button>
-                                    </RequirePermission>
-                                    <RequirePermission permission="ou.list">
-                                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setRenameOUName(name); setRenameValue(name); setRenameDialogOpen(true); }}>
-                                        <PenLine className="w-3 h-3" />
-                                      </Button>
-                                    </RequirePermission>
-                                    <RequirePermission permission="ou.list">
-                                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setMoveOUName(name); setMoveTarget(''); setMoveDialogOpen(true); }}>
-                                        <FolderInput className="w-3 h-3" />
-                                      </Button>
-                                    </RequirePermission>
-                                    <RequirePermission permission="ou.delete">
-                                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => deleteOU(name)}>
-                                        <Trash2 className="w-3 h-3 text-red-400" />
-                                      </Button>
-                                    </RequirePermission>
-                                  </div>
-                                </TableCell>}
+                                {visibleColumns.map(col => {
+                                  if (col.key === '#') {
+                                    return <TableCell key={col.key} className="text-xs text-muted-foreground">{i + 1}</TableCell>;
+                                  }
+                                  if (col.key === 'actions') {
+                                    return (
+                                      <TableCell key={col.key}>
+                                        <div className="flex gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                          <RequirePermission permission="ou.list">
+                                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => showOU(dn)}>
+                                              <Eye className="w-3 h-3" />
+                                            </Button>
+                                          </RequirePermission>
+                                          <RequirePermission permission="ou.list">
+                                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setRenameOUName(name); setRenameValue(name); setRenameDialogOpen(true); }}>
+                                              <PenLine className="w-3 h-3" />
+                                            </Button>
+                                          </RequirePermission>
+                                          <RequirePermission permission="ou.list">
+                                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setMoveOUName(name); setMoveTarget(''); setMoveDialogOpen(true); }}>
+                                              <FolderInput className="w-3 h-3" />
+                                            </Button>
+                                          </RequirePermission>
+                                          <RequirePermission permission="ou.delete">
+                                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => deleteOU(name)}>
+                                              <Trash2 className="w-3 h-3 text-red-400" />
+                                            </Button>
+                                          </RequirePermission>
+                                        </div>
+                                      </TableCell>
+                                    );
+                                  }
+                                  if (col.key === 'ouname') {
+                                    return (
+                                      <TableCell key={col.key}>
+                                        <div className="flex items-center gap-2">
+                                          <FolderTree className="w-4 h-4 text-amber-400" />
+                                          <span className="font-medium">{name}</span>
+                                        </div>
+                                      </TableCell>
+                                    );
+                                  }
+                                  if (col.key === 'description') {
+                                    return <TableCell key={col.key} className="text-sm text-muted-foreground max-w-[250px] truncate">{description}</TableCell>;
+                                  }
+                                  // Generic extra column
+                                  const value = ou[col.key];
+                                  return (
+                                    <TableCell key={col.key} className="text-xs">
+                                      <span className="truncate max-w-[150px] block">
+                                        {value !== undefined ? String(value) : ''}
+                                      </span>
+                                    </TableCell>
+                                  );
+                                })}
                               </TableRow>
                             );
                           })
@@ -509,6 +588,7 @@ export default function OUsPage() {
                       </TableBody>
                     </Table>
                   </div>
+                  )
                 )}
               </CardContent>
             </ScrollArea>
@@ -517,7 +597,7 @@ export default function OUsPage() {
 
         {/* OU Details Dialog */}
         <Dialog open={detailDialogOpen} onOpenChange={(open) => { setDetailDialogOpen(open); if (!open) setSelectedOU(null); }}>
-          <DialogContent className="max-w-2xl max-h-[80vh]">
+          <DialogContent className="max-w-[95vw] md:max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <FolderTree className="w-4 h-4 text-amber-400" />
@@ -527,20 +607,56 @@ export default function OUsPage() {
             </DialogHeader>
               <ScrollArea className="max-h-[65vh]">
                 <div className="space-y-4">
-                  {/* Combine all data for AttributeViewer */}
-                  <AttributeViewer
-                    entityType="ous"
-                    data={{
-                      ...(ouDetails || {}),
-                      // Flatten stats into the same view
-                      ...Object.fromEntries(
-                        Object.entries(ouStats || {}).filter(([k]) => k !== 'status' && k !== 'message').map(([k, v]) => [`stats.${k}`, v])
-                      ),
-                    }}
-                    keyInfoKeys={['dn', 'ou', 'name', 'cn', 'description', 'status']}
-                    showCustomize={true}
-                  />
-                  
+                  {/* Statistics summary — show clean stats from /stats endpoint
+                      as a nice grid of cards, NOT dumped into AttributeViewer.
+                      API returns: user_count, group_count, computer_count,
+                      contact_count, ou_count, total_objects */}
+                  {ouStats && (() => {
+                    const stats = ouStats as Record<string, unknown>;
+                    const userCount = Number(stats.user_count ?? 0);
+                    const groupCount = Number(stats.group_count ?? 0);
+                    const computerCount = Number(stats.computer_count ?? 0);
+                    const contactCount = Number(stats.contact_count ?? 0);
+                    const ouCount = Number(stats.ou_count ?? 0);
+                    const totalCount = Number(stats.total_objects ?? 0);
+                    const statCards = [
+                      { label: t('nav.users', 'Пользователи'), value: userCount, icon: Users, color: 'text-blue-400 bg-blue-500/10' },
+                      { label: t('nav.groups', 'Группы'), value: groupCount, icon: Shield, color: 'text-emerald-400 bg-emerald-500/10' },
+                      { label: t('nav.computers', 'Компьютеры'), value: computerCount, icon: Monitor, color: 'text-cyan-400 bg-cyan-500/10' },
+                      { label: t('nav.contacts', 'Контакты'), value: contactCount, icon: Phone, color: 'text-orange-400 bg-orange-500/10' },
+                      { label: t('nav.ou', 'Подразделения'), value: ouCount, icon: FolderTree, color: 'text-amber-400 bg-amber-500/10' },
+                      { label: t('common.total', 'Всего'), value: totalCount, icon: Database, color: 'text-purple-400 bg-purple-500/10' },
+                    ];
+                    return (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {statCards.map((s) => {
+                          const Icon = s.icon;
+                          return (
+                            <div key={s.label} className="flex items-center gap-2 p-2 rounded-lg border border-border/50">
+                              <div className={`p-1.5 rounded-md ${s.color} flex-shrink-0`}>
+                                <Icon className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-lg font-bold leading-none">{s.value}</div>
+                                <div className="text-[10px] text-muted-foreground truncate">{s.label}</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {/* OU attributes — only meaningful fields, NOT raw stats */}
+                  {ouDetails && (
+                    <AttributeViewer
+                      entityType="ous"
+                      data={ouDetails}
+                      keyInfoKeys={['dn', 'ou', 'name', 'cn', 'description', 'distinguishedName', 'whenCreated', 'whenChanged']}
+                      showCustomize={true}
+                    />
+                  )}
+
                   {/* Child Objects still shown separately */}
                   {ouObjects.length > 0 && (
                     <div>
@@ -574,7 +690,7 @@ export default function OUsPage() {
 
         {/* Move OU Dialog */}
         <Dialog open={moveDialogOpen} onOpenChange={setMoveDialogOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('ous.moveOU')}: {moveOUName}</DialogTitle>
               <DialogDescription className="sr-only">{t('ous.moveOU')}</DialogDescription>
@@ -591,7 +707,7 @@ export default function OUsPage() {
 
         {/* Rename OU Dialog */}
         <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
-          <DialogContent>
+          <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('ous.renameOU')}: {renameOUName}</DialogTitle>
               <DialogDescription className="sr-only">{t('ous.renameOU')}</DialogDescription>

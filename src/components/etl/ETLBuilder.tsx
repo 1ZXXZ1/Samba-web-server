@@ -48,6 +48,8 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS as DndCSS } from '@dnd-kit/utilities';
 import * as XLSX from 'xlsx';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useOrientation } from '@/hooks/use-orientation';
 
 
 // ─── Log Entry ────────────────────────────────────────────────────────────
@@ -160,7 +162,7 @@ const AUTO_MAPPING_RULES: Record<string, Record<string, string[]>> = {
     description: ['description', 'desc', 'описание'],
     telephone_number: ['phone', 'tel', 'telephone', 'телефон'],
     internet_address: ['internet_address', 'url', 'website', 'веб'],
-    initials: ['initials', 'init', 'инициалы'],
+    initials: ['initials', 'init', 'инициалы', 'отчество', 'middlename', 'patronymic'],
     userou: ['ou', 'userou', 'ou_name', 'подразделение'],
     login_shell: ['shell', 'login_shell', 'shell_path'],
     unix_home: ['unix_home', 'home_dir', 'unix_home_dir'],
@@ -326,6 +328,13 @@ function SortableStepCard({
 // ─── Main Component ───────────────────────────────────────────────────────
 export default function ETLBuilder() {
   const { t } = useTranslation();
+  // useIsMobile checks the SHORT side of the screen, so it returns true
+  // even when a phone is rotated to landscape (e.g. Oppo Reno 11F in ⟳ mode:
+  // viewport ~920×412, short side 412 < 768 → still mobile).
+  const isMobile = useIsMobile();
+  // effectiveLandscape: true when device is in landscape (natural or ⟳ forced).
+  const { effectiveLandscape } = useOrientation();
+  const isLandscapeMobile = isMobile && effectiveLandscape;
   const {
     steps, selectedStepId, importedData,
     addStep, removeStep, updateStep, reorderSteps,
@@ -565,8 +574,14 @@ export default function ETLBuilder() {
     for (const row of importedData) {
       const params: Record<string, unknown> = {};
       for (const mapping of enabledMappings) {
-        const val = row[mapping.csvColumn];
-        if (val !== undefined && val !== '') params[mapping.apiField] = val;
+        let val = row[mapping.csvColumn];
+        if (val !== undefined && val !== '') {
+          // Transform patronymic (отчество) to AD initials format
+          if (mapping.apiField === 'initials' && typeof val === 'string' && val.length > 3) {
+            val = val.trim().split(/\s+/).map(p => p.charAt(0).toUpperCase() + '.').join('');
+          }
+          params[mapping.apiField] = val;
+        }
       }
       for (const [key, val] of Object.entries(templateStep.params)) {
         if (!params[key] && val) params[key] = val;
@@ -638,8 +653,15 @@ export default function ETLBuilder() {
             const row = importedData[rowIdx];
             const params = { ...step.params, ...linkedParams };
             for (const mapping of enabledMappings) {
-              const val = row[mapping.csvColumn];
-              if (val !== undefined && val !== '') params[mapping.apiField] = val;
+              let val = row[mapping.csvColumn];
+              if (val !== undefined && val !== '') {
+                // Transform patronymic (отчество) to AD initials format
+                // AD rejects full patronymic (e.g. "Александрович") as initials — must be "А."
+                if (mapping.apiField === 'initials' && typeof val === 'string' && val.length > 3) {
+                  val = val.trim().split(/\s+/).map(p => p.charAt(0).toUpperCase() + '.').join('');
+                }
+                params[mapping.apiField] = val;
+              }
             }
             const actionId = `step${stepIdx + 1}_row${rowIdx + 1}`;
             actions.push({ id: actionId, method: step.method, params, timeout: 60 });
@@ -655,7 +677,7 @@ export default function ETLBuilder() {
         }
       }
 
-      const response = await api.post('/batch', { actions, stop_on_failure: false, rollback_on_failure: false, default_timeout: 60 });
+      const response = await api.post('/batch/', { actions, stop_on_failure: false, rollback_on_failure: false, default_timeout: 60 });
       setBatchResult(response.data);
 
       // Log results with full server output
@@ -1000,7 +1022,7 @@ export default function ETLBuilder() {
     setServerImportData([]);
     setServerImportSelected(new Set());
     try {
-      const endpoint = tab === 'users' ? '/users' : tab === 'groups' ? '/groups' : tab === 'computers' ? '/computers' : '/contacts';
+      const endpoint = tab === 'users' ? '/users/' : tab === 'groups' ? '/groups/' : tab === 'computers' ? '/computers/' : '/contacts/';
       const response = await api.get(endpoint);
       const data = Array.isArray(response.data) ? response.data : (response.data?.users || response.data?.groups || response.data?.computers || response.data?.contacts || []);
       setServerImportData(data);
@@ -1046,27 +1068,29 @@ export default function ETLBuilder() {
   // ═══════════════════════════════════════════════════════════════════════════
   const renderToolbar = () => (
     <div className="border-b bg-background">
-      {/* Row 1: Main actions */}
-      <div className="flex items-center gap-2 px-3 py-1.5">
+      {/* Row 1: Main actions — mobile-adapted: flex-wrap + gap-1 md:gap-2,
+          button labels wrapped in <span className="hidden sm:inline"> so
+          only icons show on narrow screens. */}
+      <div className="flex items-center gap-1 md:gap-2 px-2 md:px-3 py-1.5 flex-wrap">
         <Button
           variant="default"
           size="sm"
-          className="h-8 gap-1.5 text-xs"
+          className="h-8 md:h-9 px-2 md:px-3 gap-1.5 text-xs md:text-sm"
           onClick={handleRunBatch}
           disabled={isRunning || steps.length === 0}
         >
-          {isRunning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
-          {t('tasks.run') || 'Run'}
+          {isRunning ? <Loader2 className="w-3.5 h-3.5 md:w-4 md:h-4 animate-spin" /> : <Play className="w-3.5 h-3.5 md:w-4 md:h-4" />}
+          <span className="hidden sm:inline">{t('tasks.run') || 'Run'}</span>
         </Button>
 
         <Button
           variant="outline"
           size="sm"
-          className="h-8 gap-1.5 text-xs"
+          className="h-8 md:h-9 px-2 md:px-3 gap-1.5 text-xs md:text-sm"
           onClick={() => fileInputRef.current?.click()}
         >
-          <FileUp className="w-3 h-3" />
-          {t('tasks.import') || 'Import'}
+          <FileUp className="w-3.5 h-3.5 md:w-4 md:h-4" />
+          <span className="hidden sm:inline">{t('tasks.import') || 'Import'}</span>
           {importedData.length > 0 && (
             <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px]">{importedData.length}</Badge>
           )}
@@ -1082,33 +1106,33 @@ export default function ETLBuilder() {
         <Button
           variant="outline"
           size="sm"
-          className="h-8 gap-1.5 text-xs"
+          className="h-8 md:h-9 px-2 md:px-3 gap-1.5 text-xs md:text-sm"
           onClick={() => { setServerImportOpen(true); setServerImportTab('users'); handleServerImport('users'); }}
         >
-          <Server className="w-3 h-3" />
-          {t('tasks.serverImport') || 'Server Import'}
+          <Server className="w-3.5 h-3.5 md:w-4 md:h-4" />
+          <span className="hidden sm:inline">{t('tasks.serverImport') || 'Server Import'}</span>
         </Button>
 
         <Button
           variant="outline"
           size="sm"
-          className="h-8 gap-1.5 text-xs"
+          className="h-8 md:h-9 px-2 md:px-3 gap-1.5 text-xs md:text-sm"
           onClick={handleExport}
           disabled={!batchResult}
         >
-          <Download className="w-3 h-3" />
-          {t('tasks.export') || 'Export'}
+          <Download className="w-3.5 h-3.5 md:w-4 md:h-4" />
+          <span className="hidden sm:inline">{t('tasks.export') || 'Export'}</span>
         </Button>
 
         <Button
           variant="ghost"
           size="sm"
-          className="h-8 gap-1.5 text-xs text-destructive hover:text-destructive"
+          className="h-8 md:h-9 px-2 md:px-3 gap-1.5 text-xs md:text-sm text-destructive hover:text-destructive"
           onClick={clearWorkbench}
           disabled={steps.length === 0 && importedData.length === 0}
         >
-          <Trash2 className="w-3 h-3" />
-          {t('common.clear') || 'Clear'}
+          <Trash2 className="w-3.5 h-3.5 md:w-4 md:h-4" />
+          <span className="hidden sm:inline">{t('common.clear') || 'Clear'}</span>
         </Button>
 
         <div className="flex-1" />
@@ -1141,12 +1165,12 @@ export default function ETLBuilder() {
         </div>
       </div>
 
-      {/* Row 2: Recipe management + search */}
-      <div className="flex items-center gap-1.5 px-3 py-1 border-t bg-muted/30">
-        <div className="relative flex items-center">
+      {/* Row 2: Recipe management + search — mobile-adapted with flex-wrap. */}
+      <div className="flex items-center gap-1 md:gap-1.5 px-2 md:px-3 py-1 border-t bg-muted/30 flex-wrap">
+        <div className="relative flex items-center w-full sm:w-auto sm:flex-initial">
           <Search className="absolute left-1.5 w-3 h-3 text-muted-foreground pointer-events-none" />
           <Input
-            className="h-7 pl-6 text-xs max-w-[160px]"
+            className="h-8 md:h-7 pl-6 text-xs w-full sm:w-auto md:max-w-[160px]"
             placeholder={t('tasks.recipeNamePlaceholder') || 'Recipe name...'}
             value={recipeName}
             onChange={(e) => setRecipeName(e.target.value)}
@@ -1159,7 +1183,7 @@ export default function ETLBuilder() {
               <Save className="w-3.5 h-3.5" />
             </Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('tasks.saveRecipe') || 'Save Recipe'}</DialogTitle>
               <DialogDescription>{t('tasks.enterRecipeName') || 'Enter recipe name'}</DialogDescription>
@@ -1169,7 +1193,7 @@ export default function ETLBuilder() {
                 value={recipeName}
                 onChange={(e) => setRecipeName(e.target.value)}
                 placeholder={t('tasks.recipeNameShortPlaceholder') || 'Name...'}
-                className="flex-1"
+                className="flex-1 h-9 text-sm"
                 onKeyDown={(e) => { if (e.key === 'Enter') handleSaveRecipe(); }}
               />
               <Button onClick={handleSaveRecipe} disabled={!recipeName}>{t('common.save') || 'Save'}</Button>
@@ -1209,7 +1233,7 @@ export default function ETLBuilder() {
   // ═══════════════════════════════════════════════════════════════════════════
   const renderOperationsModal = () => (
     <Dialog open={operationsModalOpen} onOpenChange={(open) => { setOperationsModalOpen(open); if (!open) setModalSearch(''); }}>
-      <DialogContent className="sm:max-w-lg max-h-[70vh] overflow-hidden flex flex-col">
+      <DialogContent className="max-w-[95vw] md:max-w-lg max-h-[90vh] overflow-hidden flex flex-col">
         <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <Plus className="w-4 h-4" />
@@ -1482,7 +1506,11 @@ export default function ETLBuilder() {
                 ) : selectedStep.fieldMappings.length === 0 ? (
                   <p className="text-[10px] text-muted-foreground px-2 py-2">{t('tasks.importFirst') || 'Import a file first to set up field mapping'}</p>
                 ) : (
-                  selectedStep.fieldMappings.map(mapping => (
+                  selectedStep.fieldMappings.map(mapping => {
+                    // Detect patronymic→initials auto-transform
+                    const isPatronymicTransform = mapping.apiField === 'initials' &&
+                      ['отчество', 'middlename', 'patronymic'].includes(mapping.csvColumn.toLowerCase());
+                    return (
                     <div
                       key={`${mapping.csvColumn}->${mapping.apiField}`}
                       className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border ${
@@ -1497,6 +1525,9 @@ export default function ETLBuilder() {
                       <span className="truncate flex-1">{mapping.csvColumn}</span>
                       <ArrowRight className="w-2.5 h-2.5 text-muted-foreground shrink-0" />
                       <span className="truncate flex-1">{mapping.apiField}</span>
+                      {isPatronymicTransform && (
+                        <span className="text-[8px] text-amber-500 dark:text-amber-400 shrink-0" title="Автопреобразование: Иванович → И.">⚡</span>
+                      )}
                       <Button
                         variant="ghost"
                         size="icon"
@@ -1506,7 +1537,7 @@ export default function ETLBuilder() {
                         <X className="w-2 h-2 text-red-400" />
                       </Button>
                     </div>
-                  ))
+                  );})
                 )}
               </div>
             </CollapsibleContent>
@@ -1993,7 +2024,7 @@ export default function ETLBuilder() {
                         {t('tasks.addParameter') || 'Add parameter'} ({hiddenOptionalParams.length})
                       </Button>
                     </DialogTrigger>
-                    <DialogContent className="sm:max-w-md">
+                    <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-y-auto">
                       <DialogHeader>
                         <DialogTitle>{t('tasks.addParameter') || 'Add parameter'}</DialogTitle>
                         <DialogDescription>{t('tasks.selectParameter') || 'Select a parameter to add'}</DialogDescription>
@@ -2435,7 +2466,7 @@ export default function ETLBuilder() {
 
     return (
       <Dialog open={linkDialogOpen} onOpenChange={setLinkDialogOpen}>
-        <DialogContent className="sm:max-w-md max-h-[70vh] overflow-hidden flex flex-col">
+        <DialogContent className="max-w-[95vw] md:max-w-md max-h-[90vh] overflow-hidden flex flex-col">
           <DialogHeader className="shrink-0">
             <DialogTitle>{t('tasks.linkStepTitle') || 'Link Step to Previous Output'}</DialogTitle>
             <DialogDescription>
@@ -2519,7 +2550,7 @@ export default function ETLBuilder() {
   // ═══════════════════════════════════════════════════════════════════════════
   const renderServerImportDialog = () => (
     <Dialog open={serverImportOpen} onOpenChange={setServerImportOpen}>
-      <DialogContent className="sm:max-w-2xl max-h-[80vh] overflow-hidden flex flex-col">
+      <DialogContent className="max-w-[95vw] md:max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
         <DialogHeader className="shrink-0">
           <DialogTitle>{t('tasks.serverImportTitle') || 'Import from Server'}</DialogTitle>
           <DialogDescription>{t('tasks.selectItemsToImport') || 'Select items to import'}</DialogDescription>
@@ -2648,7 +2679,7 @@ export default function ETLBuilder() {
   // ═══════════════════════════════════════════════════════════════════════════
   const renderImportWindow = () => (
     <Dialog open={importWindowOpen} onOpenChange={setImportWindowOpen}>
-      <DialogContent className="sm:max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
+      <DialogContent className="max-w-[95vw] md:max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
         <DialogHeader className="shrink-0">
           <DialogTitle>{t('tasks.importDataTab') || 'Import Data'}</DialogTitle>
           <DialogDescription>{t('tasks.importDataDesc') || 'Import data from a file, server, or preview current data'}</DialogDescription>
@@ -2883,33 +2914,43 @@ export default function ETLBuilder() {
   // RENDER: Main Layout
   // ═══════════════════════════════════════════════════════════════════════════
   return (
-    <div className="flex flex-col h-full border rounded-lg overflow-hidden bg-background relative" style={{ zoom: 1.2 }}>
+    <div className="flex flex-col h-full border rounded-lg overflow-hidden bg-background relative" style={!isMobile ? { zoom: 1.2 } : undefined}>
       {renderToolbar()}
 
-      <div className="flex flex-1 overflow-hidden">
-        <ResizablePanelGroup direction="horizontal" className="flex-1">
-          {/* Left Panel: Data Sources */}
-          <ResizablePanel defaultSize={18} minSize={12} maxSize={25}>
-            {renderLeftPanel()}
-          </ResizablePanel>
+      {isMobile ? (
+        // Mobile: vertical stack of the 3 panels (Left / Canvas / Properties),
+        // each gets a fixed viewport-relative height so they don't fight for
+        // space. The outer container scrolls vertically. The desktop zoom
+        // (1.2) is disabled on mobile so the layout fits the narrow viewport.
+        <div className="flex flex-col flex-1 overflow-y-auto p-2 gap-2" style={{ WebkitOverflowScrolling: 'touch' }}>
+          <div className="h-[35vh] min-h-[200px]">{renderLeftPanel()}</div>
+          <div className="h-[45vh] min-h-[220px]">{renderCanvas()}</div>
+          <div className="h-[55vh] min-h-[320px]">{renderProperties()}</div>
+        </div>
+      ) : (
+        <div className="flex flex-1 overflow-hidden">
+          <ResizablePanelGroup direction="horizontal" className="flex-1">
+            {/* Left Panel: Data Sources */}
+            <ResizablePanel defaultSize={18} minSize={12} maxSize={25}>
+              {renderLeftPanel()}
+            </ResizablePanel>
 
-          <ResizableHandle withHandle />
+            <ResizableHandle withHandle />
 
-          {/* Center Panel: Canvas */}
-          <ResizablePanel defaultSize={42} minSize={25}>
-            {renderCanvas()}
-          </ResizablePanel>
+            {/* Center Panel: Canvas */}
+            <ResizablePanel defaultSize={42} minSize={25}>
+              {renderCanvas()}
+            </ResizablePanel>
 
-          <ResizableHandle withHandle />
+            <ResizableHandle withHandle />
 
-          {/* Right Panel: Properties — increased size */}
-          <ResizablePanel defaultSize={40} minSize={25} maxSize={55}>
-            {renderProperties()}
-          </ResizablePanel>
-        </ResizablePanelGroup>
-
-
-      </div>
+            {/* Right Panel: Properties — increased size */}
+            <ResizablePanel defaultSize={40} minSize={25} maxSize={55}>
+              {renderProperties()}
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </div>
+      )}
 
       {/* Dialogs */}
       {renderOperationsModal()}
